@@ -1,0 +1,907 @@
+/* Computer AI — screen logic. Talks to the Android side through window.PA. */
+(function () {
+  'use strict';
+  const $ = (s) => document.querySelector(s);
+  const $$ = (s) => Array.from(document.querySelectorAll(s));
+  const PA = window.PA || window.MockPA;   // MockPA is only used when testing in a browser
+
+  const TOPICS = {
+    board: [
+      'Computer Organisation (CPU, Memory)', 'Software & Operating Systems', 'Linux Commands', 'Number Systems & Codes',
+      'Boolean Algebra & Logic Gates', 'Algorithms, Flowcharts & Pseudocode', 'Complexity of Algorithms',
+      'C Basics & Operators', 'C Branching & Loops', 'C Arrays & Structures', 'C Functions & Recursion', 'C Pointers',
+      'Arrays (1D & 2D)', 'Linked Lists', 'Stacks', 'Queues', 'Searching & Bubble Sort', 'Computer Networks & Topologies',
+      'OSI Model & Protocols', 'Internet & Web Services', 'Cyber Ethics, Safety & IT Act',
+      'Python Basics & Data Types', 'Python Operators & Expressions', 'Python Flow of Control', 'Python Strings',
+      'Python Lists', 'Python Tuples', 'Python Dictionaries', 'Python Functions', 'Python Modules',
+      'Python Exception Handling', 'E-Commerce & Its Types', 'EDI & Electronic Payment Systems', 'Internet Marketing',
+      'DBMS Introduction', 'ER Model', 'Relational Model & Keys', 'Relational Algebra', 'Integrity Constraints',
+      'SQL: DDL & DML', 'SQL: Queries, Functions & GROUP BY', 'SQL: Joins', 'Introduction to AI',
+      'Machine Learning & Deep Learning', 'NLP & Computer Vision', 'AI Search Techniques', 'AI Applications & Ethics'
+    ],
+    jee: [
+      'Python Programming', 'C Programming', 'C++ & OOP', 'Java Basics', 'Time & Space Complexity', 'Arrays & Strings',
+      'Recursion & Backtracking', 'Sorting & Searching', 'Linked Lists', 'Stacks & Queues', 'Hashing', 'Trees & BST',
+      'Heaps & Priority Queues', 'Graphs: BFS & DFS', 'Shortest Paths', 'Greedy Algorithms', 'Dynamic Programming',
+      'Bit Manipulation', 'Two Pointers & Sliding Window', 'Output-Prediction Questions', 'SQL Interview Questions'
+    ],
+    ug: [
+      'Programming in C', 'Object-Oriented Programming (C++/Java)', 'Python Programming', 'Data Structures',
+      'Design & Analysis of Algorithms', 'Digital Logic', 'Computer Organisation & Architecture', 'Operating Systems',
+      'Database Management Systems', 'SQL', 'Computer Networks', 'Theory of Computation', 'Compiler Design',
+      'Discrete Mathematics', 'Software Engineering', 'Web Technology', 'Artificial Intelligence', 'Machine Learning',
+      'Computer Graphics', 'Cryptography & Network Security', 'Microprocessors'
+    ],
+    pg: [
+      'Advanced Algorithms', 'Advanced Data Structures', 'Theory of Computation', 'Compiler Design',
+      'Distributed Systems', 'Advanced Operating Systems', 'Advanced DBMS & Transactions', 'Machine Learning',
+      'Deep Learning', 'Natural Language Processing', 'Computer Vision', 'Cryptography', 'Computer Networks (advanced)',
+      'Cloud Computing', 'Data Mining', 'Soft Computing', 'Information Theory & Coding', 'Parallel Computing',
+      'GATE CS Revision', 'UGC-NET CS Revision'
+    ]
+  };
+  const LEVEL_SHORT = { board: 'Class 11–12', jee: 'Coding', ug: 'BSc / BTech', pg: 'MSc' };
+  const MODE_TAG = { trick: 'Quick tricks', visual: 'Picture lesson', ask: '', teach: 'Teach me', board: 'Exam answer', quiz: 'Quiz', check: 'Check my work',
+    formula: 'Revision sheet', practice: 'Practice', paper: 'Question paper' };
+  // full mock papers offered first in Practice, per level
+  const MOCKS = {
+    board: [
+      ['★ Mock paper: Sem III (35 MCQ)', 'Make a FULL MOCK PAPER for WBCHSE Class 12 Semester III Computer Science (COMS): 35 MCQs, '
+        + '1 mark each, 35 marks, OMR style. Unit 1 Python Programming 25 questions, Unit 2 E-Commerce 10 questions, at board '
+        + 'level or harder. Include output-of-code questions, fill in the blanks, match the following, case-based, correct '
+        + 'order / sequence and assertion-reason MCQs.'],
+      ['★ Mock paper: Sem IV (35 marks)', 'Make a FULL MOCK PAPER for WBCHSE Class 12 Semester IV Computer Science (COMS): 35 marks, '
+        + 'all written. Unit 1 Database Management System 20 marks: one 2-mark (1 of 2), one 3-mark (1 of 2) and three 5-mark '
+        + 'questions (3 of 6). Unit 2 Foundation of Artificial Intelligence 15 marks: one 2-mark (1 of 2), one 3-mark (1 of 2) and '
+        + 'two 5-mark questions (2 of 4). Include SQL query writing on a given table, an ER diagram and relational algebra.'],
+      ['★ Mock paper: Class 11 Sem I (35 MCQ)', 'Make a FULL MOCK PAPER for WBCHSE Class 11 Semester I Computer Science (COMS): 35 MCQs, '
+        + '1 mark each. Computer System and Organisation 15, Programming Fundamentals 10, Introduction to C 10. Include number '
+        + 'conversion, logic gates and C output questions.'],
+      ['★ Mock paper: Class 11 Sem II (35 marks)', 'Make a FULL MOCK PAPER for WBCHSE Class 11 Semester II Computer Science (COMS): 35 marks, '
+        + 'written. Data Structure 15 (1×2, 1×3, 2×5), Computer Networks 10 (1×2, 1×3, 1×5), Ethics 10 (1×2, 1×3, 1×5).']
+    ],
+    jee: [
+      ['★ Coding test', 'Make a FULL MOCK PAPER: a coding test like a campus placement round: 15 MCQs on code output, complexity '
+        + 'and data structures, then 3 programming problems (easy, medium, hard) with input/output format, constraints and '
+        + 'sample tests. Answers: correct options, and a full Python solution for each problem with its complexity.']
+    ],
+    ug: [['★ Mixed revision test', 'Make a FULL MOCK PAPER: a 50-mark mixed BSc/BTech computer science revision test across '
+      + 'data structures, algorithms, operating systems, DBMS and computer networks, with marks beside each question.']],
+    pg: [['★ GATE CS mock', 'Make a FULL MOCK PAPER: a GATE CS style test of 20 questions (MCQ, MSQ and NAT) across algorithms, '
+      + 'theory of computation, compiler design, OS, DBMS, networks, COA and discrete mathematics.']]
+  };
+  const CHIP_ASK = { trick: 'Quick tricks and memory aids for ', visual: 'Teach me with pictures: ', teach: 'Teach me ', quiz: 'Quiz me on ', formula: 'Revision sheet for ', practice: 'Practice set on ' };
+  const PLACE = {
+    trick: 'Which topic do you want a quick trick for?',
+    visual: 'What should I teach you with pictures? e.g. a chapter, a topic or a question',
+    paper: 'Or type: e.g. 35 marks paper on DBMS and AI, with answers',
+    ask: 'Ask any computer question…',
+    teach: 'Which topic should I teach you?',
+    board: 'Which question should I answer for the exam?',
+    quiz: 'Pick a topic, or type your answer…',
+    check: 'Add your answers (📷 or 📄), then send',
+    formula: 'Which topic\'s revision sheet do you need?',
+    practice: 'Which topic should I make questions on?'
+  };
+
+  const S = {
+    chatId: '', msgs: [], mode: 'ask', marks: 3, attached: false, busy: false,
+    settings: { lang: 'en', level: 'board', theme: 'light', size: 'm', ai: 'auto', cmodel: 'sonnet', first: 'claude', omodel: 'smart', easy: 'gemini', medium: 'openai', hard: 'claude', teamhard: 'off', strong: 'on' }, hasKey: false,
+    keys: { claude: false, openai: false, gemini: false },
+    liveEl: null, liveText: '', raf: 0,
+    nextLv: '',
+    pdf: { book: null, page: 1 }
+  };
+
+  // ------------------------------------------------------------------ helpers
+  function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+  function toast(msg) {
+    const t = $('#toast'); t.textContent = msg; t.hidden = false;
+    clearTimeout(toast._t); toast._t = setTimeout(() => { t.hidden = true; }, 2600);
+  }
+  function scrollDown(force) {
+    const f = $('#feed');
+    if (force || f.scrollHeight - f.scrollTop - f.clientHeight < 220) f.scrollTop = f.scrollHeight;
+  }
+  function call(name, ...args) {
+    try { return PA[name](...args); } catch (e) { toast('Error: ' + e.message); return null; }
+  }
+  function when(t) {
+    const d = new Date(t), now = new Date();
+    if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+  }
+
+  // ------------------------------------------------------------------ settings / look
+  const NAMES = { claude: 'Claude', openai: 'ChatGPT', gemini: 'Gemini' };
+  function multi() { return S.settings.ai === 'auto' || S.settings.ai === 'all'; }
+  function keyCount() { return ['claude', 'openai', 'gemini'].filter((k) => S.keys[k]).length; }
+  function aiSummary(cname) {
+    if (multi()) {
+      const have = ['claude', 'openai', 'gemini'].filter((k) => S.keys[k]);
+      if (have.length >= 2) return (S.settings.ai === 'all' ? 'All ' : 'Auto · ') + have.length + ' AIs';
+      if (have.length === 1) return have[0] === 'claude' ? cname : NAMES[have[0]];
+      return 'Auto';
+    }
+    return S.settings.ai === 'claude' ? cname : NAMES[S.settings.ai] || 'Gemini';
+  }
+
+  const LV = { easy: 'Easy', medium: 'Medium', hard: 'Hard' };
+  const AGENT = { easy: 'Quick tutor', medium: 'Step-by-step teacher', hard: 'Expert solver' };
+  /** which AI answers a question of this level, with the current settings */
+  function aiFor(lv) {
+    const have = ['claude', 'openai', 'gemini'].filter((k) => S.keys[k]);
+    if (!have.length) return '';
+    if (S.settings.ai === 'auto' && have.length >= 2) {
+      const want = S.settings[lv];
+      const pick = S.keys[want] ? want
+        : ({ easy: ['gemini', 'openai', 'claude'], medium: ['openai', 'claude', 'gemini'], hard: ['claude', 'openai', 'gemini'] }[lv]).find((k) => S.keys[k]);
+      return pick;
+    }
+    if (S.settings.ai === 'all') return S.settings.first;
+    return S.keys[S.settings.ai] ? S.settings.ai : have[0];
+  }
+  function aiLong(ai, lv) {
+    if (!ai) return '';
+    const strong = lv === 'hard' && S.settings.strong === 'on';
+    return NAMES[ai] + (strong && ai === 'claude' ? ' Opus' : strong && ai === 'openai' ? ' Best' : '');
+  }
+  function setNextLv(lv) {
+    S.nextLv = lv;
+    const b = $('#lvBtn');
+    b.textContent = lv ? { easy: '🟢 Easy', medium: '🟡 Medium', hard: '🔴 Hard' }[lv] : '🎯 Auto';
+    b.classList.toggle('set', !!lv);
+  }
+  function openLvSheet() {
+    $$('#lvSheet [data-sub]').forEach((el) => {
+      const lv = el.dataset.sub;
+      el.textContent = lv ? AGENT[lv] + ' · ' + aiLong(aiFor(lv), lv)
+        : 'The app reads the question and picks the level, the teaching agent and the AI';
+    });
+    $$('#lvSheet .lv-opt').forEach((b) => b.classList.toggle('on', b.dataset.lv === S.nextLv));
+    $('#lvSheet').hidden = false;
+  }
+
+  // ---- question paper maker
+  const SUBJ = 'Computer Science';
+  function openPaper() { if (window.Papers) Papers.open(); }
+  /** "Save as PDF": lay the paper out on A4 and open Android's print screen */
+  function printPaper(m) {
+    const area = $('#printArea');
+    area.innerHTML = MathRender.render(m.text, false);
+    markPaper(area);
+    const first = (m.text.match(/Class[^\n]*/) || [''])[0].replace(/[*#]/g, '').trim();
+    call('printPaper', (SUBJ + ' ' + first).slice(0, 60) || 'Question paper');
+  }
+  /** right-align the "[2]" marks at the end of each question, start the answer key on a new page */
+  function markPaper(root) {
+    root.querySelectorAll('p, li').forEach((el) => {
+      const h = el.innerHTML;
+      const mm = h.match(/\s*\[(\d+(?:\.5|½)?(?:\s*[×x]\s*\d+\s*=\s*\d+)?)\]\s*$/);
+      if (mm) el.innerHTML = h.slice(0, mm.index) + ' <span class="qm">[' + mm[1] + ']</span>';
+    });
+    root.querySelectorAll('h2, h3').forEach((h) => { if (/answer key/i.test(h.textContent)) h.classList.add('newpage'); });
+  }
+
+  // ---- question-paper booklet PDF
+  function bookletCard(m, index) {
+    const b = m.booklet || {};
+    const c = document.createElement('div');
+    c.className = 'pdf-card bk-card';
+    c.innerHTML = '<span class="big">📘</span><div class="t"><b>Question paper booklet</b>'
+      + (b.serial ? 'Q.B. Sl. No. ' + esc(b.qb) + ' · Serial No. ' + esc(b.serial) : 'Board-style PDF')
+      + '</div><div class="bk-btns"></div>';
+    const btns = c.querySelector('.bk-btns');
+    const btn = (t, f) => { const x = document.createElement('button'); x.textContent = t; x.onclick = f; btns.appendChild(x); };
+    if (m.qpdf) {
+      btn('Open', () => call('openPdf', S.chatId, index, false));
+      btn('Share', () => call('openPdf', S.chatId, index, true));
+    } else {
+      btn(S.bookletBusy ? 'Making…' : 'Make PDF', () => makeBooklet(m, index));
+    }
+    btn('✍️ Check my answers', () => {
+      setMode('check', true);
+      $('#input').value = 'My answer script for Model Question Paper Serial No. ' + (b.serial || '') + ' (Q.B. Sl. No. '
+        + (b.qb || '') + '). Check it against this paper.';
+      autoGrow();
+      $('#photoSheet').hidden = false;
+    });
+    return c;
+  }
+  function makeBooklet(m, index) {
+    if (S.bookletBusy || !window.Booklet) return;
+    S.bookletBusy = true;
+    const chatId = S.chatId;
+    Booklet.make(m, {
+      render: (t) => MathRender.render(t, false),
+      fit: null,
+      subject: SUBJ, short: 'COMS', app: 'Computer AI',
+      send: (i, n, b64) => call('paperPage', i, n, b64),
+      done: (n) => call('paperDone', chatId, index, n),
+      progress: (t) => toast(t)
+    }).catch((e) => { S.bookletBusy = false; toast('Could not make the PDF: ' + e.message); });
+  }
+
+  function applyLook() {
+    const r = document.documentElement;
+    r.classList.toggle('dark', S.settings.theme === 'dark');
+    r.classList.remove('fs-s', 'fs-m', 'fs-l'); r.classList.add('fs-' + (S.settings.size || 'm'));
+    const cname = 'Claude ' + ({ haiku: 'Haiku', sonnet: 'Sonnet', opus: 'Opus' }[S.settings.cmodel] || '');
+    const ai = aiSummary(cname);
+    $('#levelLabel').textContent = (LEVEL_SHORT[S.settings.level] || 'Class 11–12')
+      + (S.settings.lang === 'bn' ? ' · বাংলা' : '') + ' · ' + ai;
+    const n = keyCount();
+    $('#routeRow').hidden = S.settings.ai !== 'auto' || n < 2;
+    $('#firstRow').hidden = !(S.settings.ai === 'all' || (S.settings.ai === 'auto' && S.settings.teamhard === 'on')) || n < 2;
+    $$('#routeRow .seg.mini button').forEach((b) => b.classList.toggle('nokey', !S.keys[b.dataset.v]));
+    const who = (lv) => NAMES[S.settings[lv]] + (S.keys[S.settings[lv]] ? '' : ' (no key: the next AI answers)');
+    $('#aiNote').textContent = S.settings.ai === 'auto'
+      ? (n >= 2
+        ? 'Auto: the app reads each question, decides whether it is easy, medium or hard, and gives it to one AI — easy → '
+          + who('easy') + ', medium → ' + who('medium') + ', hard → ' + who('hard') + '. A lesson or quiz stays with the AI '
+          + 'that started it. If an AI fails, the next one answers. Each answer shows the level and who answered.'
+          + (S.settings.teamhard === 'on' ? ' The hardest problems go to all AIs together and their answers are compared.' : '')
+        : 'Auto: add at least two keys below and the AIs work together on hard problems. With one key, that AI answers.')
+      : S.settings.ai === 'all'
+        ? 'All together: every question is solved by all your AIs and checked against each other (lessons and quizzes '
+          + 'by the main AI only). Most accurate, but slower and uses more credit.'
+        : S.settings.ai === 'claude' ? 'Only Claude answers. Needs a Claude API key with credit.'
+          : S.settings.ai === 'openai' ? 'Only ChatGPT answers. Needs an OpenAI API key with credit.'
+            : 'Only Gemini answers, free, with limits per minute and per day.';
+    $('#omodelNote').textContent = {
+      fast: 'Fast (GPT-6.1 Terra): cheapest. Good for quick doubts and quizzes.',
+      smart: 'Smart (GPT-6.2 Sol): fast and strong. Best value.',
+      best: 'Best (GPT-6.2 Astra): OpenAI\'s strongest model. Slower and costs more. For the hardest problems.'
+    }[S.settings.omodel] || '';
+    $('#cmodelNote').textContent = {
+      haiku: 'Haiku: cheapest and fastest. Good for quick doubts and quizzes.',
+      sonnet: 'Sonnet: best value. Strong at coding, debugging and long answers.',
+      opus: 'Opus: strongest and about twice the price of Sonnet. For the hardest algorithms and MSc problems.'
+    }[S.settings.cmodel] || '';
+    $$('.key-card').forEach((c) => c.classList.toggle('off', !multi() && c.dataset.ai !== S.settings.ai));
+    $$('.seg[data-setting]').forEach((seg) => {
+      const v = S.settings[seg.dataset.setting];
+      seg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
+    });
+    call('setDark', S.settings.theme === 'dark');
+  }
+
+  // ------------------------------------------------------------------ messages
+  function msgEl(m, index) {
+    const wrap = document.createElement('div');
+    if (m.role === 'user') {
+      wrap.className = 'msg user';
+      const tag = MODE_TAG[m.mode] ? MODE_TAG[m.mode] + (m.mode === 'board' && m.marks ? ' · ' + m.marks + ' marks' : '') : '';
+      wrap.innerHTML = (tag ? '<div class="tag">' + esc(tag) + '</div>' : '')
+        + (m.img ? '<img alt="photo">' : '')
+        + (m.pdf ? '<div class="pdf-tag">📄 ' + esc(m.pdf) + '</div>' : '')
+        + (m.text ? '<div class="bubble">' + esc(m.text) + '</div>' : '');
+      if (m.img) { const im = wrap.querySelector('img'); im.src = m.img; im.onclick = () => call('viewPhoto', S.chatId, index); }
+    } else {
+      wrap.className = 'msg ai' + (m.error ? ' err' : '');
+      wrap.innerHTML = '<div class="card md"></div><div class="acts"></div>';
+      const card = wrap.querySelector('.card');
+      const who = aiLabel(m);
+      const head = who ? '<div class="ai-label ' + (m.ai || '') + '"><i></i>' + esc(who)
+        + costTag(m) + checkTag(m) + (m.second ? ' · second opinion' : '') + (m.level ? ' · ' + (m.agent || m.level) + ' · ' + m.level + (m.picked ? ' (your pick)' : '') : '') + (m.team ? teamBadge(m) : '') + '</div>' : '';
+      if (m.error) card.innerHTML = head + '<p>⚠️ ' + esc(m.text) + '</p>';
+      else card.innerHTML = head + (m.note ? '<p class="ai-note">' + esc(m.note) + '</p>' : '') + pdfCard(m) + MathRender.render(m.text, false);
+      const pc = card.querySelector('.pdf-card');
+      if (pc) {
+        pc.querySelector('.open').onclick = () => call('openPdf', S.chatId, index, false);
+        pc.querySelector('.share').onclick = () => call('openPdf', S.chatId, index, true);
+      }
+      if (m.paper && !m.error) { card.classList.add('paper'); markPaper(card); card.insertBefore(bookletCard(m, index), card.children[1] || null); }
+      if (m.team && !m.error) appendTeam(card, m);
+      addActs(wrap, m, index);
+    }
+    return wrap;
+  }
+
+  function teamBadge(m) {
+    const ok = m.team.filter((t) => !t.error).length;
+    return ok >= 2 ? ' · checked with ' + ok + ' AIs' : '';
+  }
+  /** "See each AI's own answer": the separate solutions behind a team answer, drawn when opened */
+  function appendTeam(card, m) {
+    const d = document.createElement('details'); d.className = 'team';
+    d.innerHTML = '<summary>See each AI\'s own answer (' + m.team.length + ')</summary>';
+    d.addEventListener('toggle', () => {
+      if (!d.open || d.dataset.done) return;
+      d.dataset.done = '1';
+      m.team.forEach((t) => {
+        const one = document.createElement('div'); one.className = 'team-one';
+        one.innerHTML = '<div class="ai-label ' + esc(t.ai) + '"><i></i>' + esc(NAMES[t.ai] || t.ai) + '</div>'
+          + (t.error ? '<p>⚠️ ' + esc(t.error) + '</p>' : MathRender.render(t.text, false));
+        d.appendChild(one);
+      });
+    });
+    card.appendChild(d);
+  }
+
+  function addActs(wrap, m, index) {
+    const a = wrap.querySelector('.acts'); a.innerHTML = '';
+    const isLast = index === S.msgs.length - 1;
+    const add = (label, fn) => { const b = document.createElement('button'); b.textContent = label; b.onclick = fn; a.appendChild(b); };
+    if (!m.error) {
+      add('Copy', () => { call('copy', m.text); toast('Copied'); });
+      add('Share', () => call('share', m.text));
+    }
+    if (isLast && !S.busy) {
+      const since = S.msgs.slice(lastUserIndex() + 1);
+      const teamDone = since.some((x) => x.team && !x.error);
+      ['claude', 'openai', 'gemini'].forEach((other) => {
+        if (teamDone || !m.ai || other === m.ai || !S.keys[other]) return;
+        if (since.some((x) => x.ai === other && !x.error)) return;
+        add('Ask ' + NAMES[other] + ' too', () => call('secondOpinion', S.chatId, other));
+        a.lastChild.className = 'other';
+      });
+      const lu = S.msgs[lastUserIndex()] || {};
+      if (!m.error && !/visual|check|paper/.test(lu.mode || '')) add('🖼️ Explain with pictures', pictureAgain);
+      if (!m.error && !/trick|check|paper/.test(lu.mode || '')) add('⚡ Short trick', () => trickFor('', ''));
+      add('↻ Try again', () => retry());
+    }
+  }
+
+  function aiLabel(m) {
+    const model = m.model || '';
+    if (m.ai === 'claude' || model.startsWith('claude')) {
+      const f = (model.match(/claude-([a-z]+)/) || [])[1];
+      return 'Claude' + (f ? ' ' + f.charAt(0).toUpperCase() + f.slice(1) : '');
+    }
+    if (m.ai === 'openai' || model.startsWith('gpt')) {
+      const v = (model.match(/^gpt-([0-9.]+)-([a-z]+)/) || []);
+      return 'ChatGPT' + (v[2] ? ' · ' + v[2].charAt(0).toUpperCase() + v[2].slice(1) : '');
+    }
+    if (m.ai === 'gemini' || model.startsWith('gemini')) return 'Gemini';
+    return '';
+  }
+  function pdfCard(m) {
+    if (!m.marked) return '';
+    return '<div class="pdf-card"><span class="big">📝</span><div class="t"><b>Marked script'
+      + (m.score ? ': ' + esc(m.score) : '') + '</b>Red-ink marks on every page + marks grid</div>'
+      + '<button class="open">Open</button><button class="share">Share</button></div>';
+  }
+  function lastUserIndex() {
+    for (let i = S.msgs.length - 1; i >= 0; i--) if (S.msgs[i].role === 'user') return i;
+    return -1;
+  }
+
+  function renderAll() {
+    const box = $('#msgs'); box.innerHTML = '';
+    S.msgs.forEach((m, i) => box.appendChild(msgEl(m, i)));
+    $('#welcome').hidden = S.msgs.length > 0;
+    if (!S.msgs.length) renderWeak();
+    noKeyBanner();
+    scrollDown(true);
+  }
+
+  function noKeyBanner() {
+    const old = $('.banner'); if (old) old.remove();
+    if (S.hasKey) return;
+    const b = document.createElement('div'); b.className = 'banner';
+    b.innerHTML = '🔑 First add your ' + ({ claude: 'Claude', openai: 'ChatGPT (OpenAI)', gemini: 'free Gemini' }[S.settings.ai] || 'Claude, ChatGPT or Gemini') + ' key. <button>Open settings</button>';
+    b.querySelector('button').onclick = openSettings;
+    $('#feed').insertBefore(b, $('#feed').firstChild);
+  }
+
+  // live (streaming) answer
+  function startLive() {
+    const wrap = document.createElement('div');
+    wrap.className = 'msg ai live';
+    wrap.innerHTML = '<div class="card md"><div class="typing"><i></i><i></i><i></i></div><span class="thinking-note">Thinking…</span></div>';
+    $('#msgs').appendChild(wrap);
+    S.liveEl = wrap; S.liveText = '';
+    scrollDown(true);
+  }
+  function paintLive() {
+    S.raf = 0;
+    if (!S.liveEl || !S.liveText) return;
+    S.liveEl.querySelector('.card').innerHTML = MathRender.render(S.liveText, true) + '<div class="typing"><i></i><i></i><i></i></div>';
+    scrollDown(false);
+  }
+
+  function setBusy(b) {
+    S.busy = b;
+    $('#app').classList.toggle('busy', b);
+    $('#sendBtn').setAttribute('aria-label', b ? 'Stop' : 'Send');
+  }
+
+  // ------------------------------------------------------------------ sending
+  function send(textOverride) {
+    if (S.busy) { call('stop'); return; }
+    let text = (textOverride != null ? textOverride : $('#input').value).trim();
+    if (!text && !S.attached) {
+      toast(S.mode === 'check' ? 'Add a photo or PDF of your answers first' : 'Type a question first');
+      return;
+    }
+    if (!S.hasKey) { openSettings(); toast('Add an AI key in Settings first'); return; }
+    if (S.mode === 'check' && !S.attached && text.length < 40) {
+      toast('Add a photo or PDF of your written answers (📷 / 📄), or type your full solution');
+      return;
+    }
+    call('setNextLevel', S.nextLv);
+    const ok = call('send', S.chatId || '', text, S.mode, S.mode === 'board' ? S.marks : 0);
+    if (ok) setNextLv('');
+    if (ok === false) return;
+    $('#input').value = ''; autoGrow();
+    clearAttachUi();
+  }
+
+  function retry() {
+    if (S.busy || !S.chatId) return;
+    call('retry', S.chatId);
+  }
+
+  // ------------------------------------------------------------------ callbacks from Android
+  window.App = {
+    /** whole chat (after creating it / adding the student's message) */
+    onChat(json) {
+      const c = JSON.parse(json);
+      S.chatId = c.id; S.msgs = c.messages || [];
+      renderAll();
+    },
+    onStart(chatId) {
+      if (chatId !== S.chatId) return;
+      setBusy(true); startLive();
+    },
+    /** team mode: which AIs are still solving, and who is comparing the answers */
+    onTeam(chatId, json) {
+      if (chatId !== S.chatId || !S.liveEl || S.liveText) return;
+      const j = JSON.parse(json);
+      const chips = j.ais.map((x) => '<span class="tm ' + x.state + ' ' + esc(x.ai) + '">' + esc(NAMES[x.ai] || x.ai)
+        + (x.state === 'ok' ? ' ✓' : x.state === 'fail' ? ' ✗' : ' …') + '</span>').join('');
+      const head = j.judge ? 'Comparing the answers — ' + (NAMES[j.judge] || j.judge) + ' is checking them'
+        : 'Hard problem: ' + j.ais.length + ' AIs are solving it together';
+      S.liveEl.querySelector('.card').innerHTML = '<div class="team-live"><b>' + esc(head) + '</b><div class="tms">' + chips
+        + '</div></div><div class="typing"><i></i><i></i><i></i></div>';
+      scrollDown(false);
+    },
+    /** Auto mode: how hard the question looked, and which AI got it */
+    onRoute(chatId, level, ai, agent) {
+      if (chatId !== S.chatId || !S.liveEl || S.liveText) return;
+      const note = S.liveEl.querySelector('.thinking-note');
+      const lv = { easy: 'Easy question', medium: 'Medium problem', hard: 'Hard problem' }[level] || 'Question';
+      if (note) note.textContent = lv + ' → ' + (agent || 'teacher') + ' · '
+        + (ai === 'team' ? 'all AIs together…' : aiLong(ai, level) + ' is working…');
+    },
+    /** the booklet PDF is saved (json = the updated chat), or failed (json = '') */
+    onPaperPdf(chatId, index, json) {
+      S.bookletBusy = false;
+      if (!json || chatId !== S.chatId) return;
+      S.msgs = JSON.parse(json).messages || [];
+      renderAll();
+      toast('PDF ready — Q.B. booklet saved');
+      call('openPdf', chatId, index, false);
+    },
+    onDelta(chatId, fullText) {
+      if (chatId !== S.chatId || !S.liveEl) return;
+      S.liveText = fullText;
+      if (!S.raf) S.raf = requestAnimationFrame(paintLive);
+    },
+    onDone(chatId, json) {
+      setBusy(false);
+      if (chatId !== S.chatId) return;
+      const c = JSON.parse(json);
+      S.msgs = c.messages || [];
+      S.liveEl = null;
+      renderAll();
+      const lastIdx = S.msgs.length - 1, lastMsg = S.msgs[lastIdx];
+      if (lastMsg && lastMsg.paper && lastMsg.booklet && !lastMsg.qpdf && !lastMsg.error) setTimeout(() => makeBooklet(lastMsg, lastIdx), 300);
+      // keep the start of the new answer in view instead of jumping to its end
+      const last = $('#msgs').lastElementChild;
+      if (last) last.scrollIntoView({ block: 'start' });
+    },
+    onAttach(dataUrl, label) {
+      S.attached = true;
+      $('#attachImg').src = dataUrl; $('#attach').hidden = false;
+      $('#attachLabel').textContent = label ? '📄 ' + label.charAt(0).toUpperCase() + label.slice(1) : 'Photo added';
+      $('#photoSheet').hidden = true;
+      if (label) {
+        $('#pdfPage').hidden = true;
+        toast(S.mode === 'check' ? 'PDF added. Tap send to check it.' : 'PDF added. Type your question, or just send.');
+      }
+      $('#input').focus();
+    },
+    // ---- PDF upload
+    onPdfProgress(pct, text) {
+      $('#photoSheet').hidden = true;
+      $('#pdfBusy').hidden = false;
+      $('.prog').classList.toggle('unknown', pct < 0);
+      $('#pdfBar').style.width = (pct < 0 ? 35 : pct) + '%';
+      $('#pdfProgText').textContent = text;
+      $('#pdfCancel').hidden = !/^Upload|^Opening/.test(text);
+    },
+    onPdfDone() { $('#pdfBusy').hidden = true; S.pdf.busy = false; $('#usePages').disabled = false; },
+    /** a PDF longer than 30 pages: let the student choose the pages */
+    onPdfPick(json) {
+      const b = JSON.parse(json);
+      S.pdf.book = b;
+      $('#pdfTitle').textContent = b.name;
+      $('#pdfNote').textContent = 'This PDF has ' + b.pages + ' pages. Choose up to 30 pages to send with your question.';
+      $('#pgTotal').textContent = b.pages;
+      $('#pageImg').removeAttribute('src');
+      $('#pdfPage').hidden = false;
+      goPage(1);
+      $('#pgFrom').value = 1; $('#pgTo').value = Math.min(30, b.pages);
+    },
+    onPdfPage(id, page, dataUrl) {
+      if (!S.pdf.book || S.pdf.book.id !== id || page !== S.pdf.page) return;
+      $('#pageWait').hidden = true;
+      if (dataUrl) { $('#pageImg').src = dataUrl; $('#pageBox').scrollTop = 0; }
+    },
+    onVoice(text) {
+      $('#micBtn').classList.remove('listening');
+      if (!text) return;
+      const i = $('#input');
+      i.value = (i.value ? i.value.trim() + ' ' : '') + text;
+      autoGrow();
+    },
+    onVoiceEnd() { $('#micBtn').classList.remove('listening'); },
+    /** text shared to the app from another app */
+    setInput(text) {
+      if (S.msgs.length && !S.busy) newChat();
+      $('#input').value = text; autoGrow(); $('#input').focus();
+    },
+    onKeyTest(which, ok, msg) {
+      const st = keyCard(which).querySelector('.status'); st.className = 'status ' + (ok ? 'ok' : 'bad'); st.textContent = msg;
+    },
+    toast,
+    back() {
+      // Android back button. Return true if we handled it.
+      if (!$('#lvSheet').hidden) { $('#lvSheet').hidden = true; return true; }
+      if (!$('#paperSheet').hidden) { $('#paperSheet').hidden = true; return true; }
+      if (!$('#settings').hidden) { closeSettings(); return true; }
+      if (!$('#pdfBusy').hidden) return true;
+      if (!$('#pdfPage').hidden) { $('#pdfPage').hidden = true; return true; }
+      if (!$('#drawer').hidden) { $('#drawer').hidden = true; return true; }
+      if (!$('#photoSheet').hidden) { $('#photoSheet').hidden = true; return true; }
+      if (S.msgs.length && !S.busy) { newChat(); return true; }
+      return false;
+    }
+  };
+
+  // ------------------------------------------------------------------ chats
+  function newChat() {
+    if (S.busy) call('stop');
+    S.chatId = ''; S.msgs = [];
+    renderAll(); $('#drawer').hidden = true;
+    setMode('ask');
+  }
+  function openChat(id) {
+    const j = call('openChat', id); if (!j) return;
+    const c = JSON.parse(j);
+    S.chatId = c.id; S.msgs = c.messages || [];
+    const lastUser = [...S.msgs].reverse().find((m) => m.role === 'user');
+    setMode(lastUser && lastUser.mode ? lastUser.mode : 'ask', true);
+    if (lastUser && lastUser.marks) setMarks(lastUser.marks);
+    renderAll(); $('#drawer').hidden = true;
+  }
+  function showChats() {
+    const list = JSON.parse(call('listChats') || '[]');
+    const box = $('#chatList'); box.innerHTML = '';
+    if (!list.length) box.innerHTML = '<div class="empty">No chats yet. Ask your first question!</div>';
+    list.forEach((c) => {
+      const row = document.createElement('div');
+      row.className = 'chat-item' + (c.id === S.chatId ? ' on' : '');
+      row.innerHTML = '<div class="t"><b></b><span></span></div><button class="del" aria-label="Delete">✕</button>';
+      row.querySelector('b').textContent = c.title || 'Photo question';
+      row.querySelector('span').textContent = when(c.time) + (c.count ? ' · ' + c.count + ' messages' : '');
+      row.querySelector('.t').onclick = () => openChat(c.id);
+      row.querySelector('.del').onclick = (e) => {
+        e.stopPropagation();
+        if (!confirmTwice(row)) return;
+        call('deleteChat', c.id);
+        if (c.id === S.chatId) newChat();
+        showChats();
+      };
+      box.appendChild(row);
+    });
+    $('#drawer').hidden = false;
+  }
+  // first tap arms the button, second tap deletes (no blocking dialogs)
+  function confirmTwice(row) {
+    const b = row.querySelector('.del');
+    if (b.dataset.armed) return true;
+    b.dataset.armed = '1'; b.textContent = 'Delete?'; b.style.width = 'auto'; b.style.padding = '0 10px';
+    b.style.color = 'var(--bad)';
+    setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = '✕'; b.style = ''; } }, 3000);
+    return false;
+  }
+
+  // ------------------------------------------------------------------ modes
+  function setMode(m, quiet) {
+    S.mode = m;
+    $$('.mode').forEach((b) => b.classList.toggle('on', b.dataset.mode === m));
+    $('#marksRow').hidden = m !== 'board';
+    const chips = m === 'formula' || m === 'practice' || ((m === 'quiz' || m === 'teach' || m === 'visual' || m === 'trick') && !modeRunning(m));
+    $('#chapters').hidden = !chips;
+    if (chips) buildTopics();
+    $('#input').placeholder = PLACE[m];
+    if (m === 'check' && !S.attached && !quiet) $('#photoSheet').hidden = false;
+  }
+  function modeRunning(m) {
+    return S.msgs.some((x) => x.role === 'user' && x.mode === m);
+  }
+  function buildTopics() {
+    const chips = $('#chapters'); chips.innerHTML = '';
+    if (S.mode === 'practice') {
+      (MOCKS[S.settings.level] || MOCKS.board).forEach(([label, q]) => {
+        const b = document.createElement('button'); b.className = 'chap mock'; b.textContent = label;
+        b.onclick = () => send(q);
+        chips.appendChild(b);
+      });
+    }
+    (TOPICS[S.settings.level] || TOPICS.board).forEach((c) => {
+      const b = document.createElement('button'); b.className = 'chap'; b.textContent = c;
+      b.onclick = () => send((CHIP_ASK[S.mode] || 'Teach me ') + c + '.');
+      chips.appendChild(b);
+    });
+    chips.scrollLeft = 0;
+  }
+  function setMarks(n) {
+    S.marks = n;
+    $$('.mk').forEach((b) => b.classList.toggle('on', +b.dataset.m === n));
+  }
+
+  // ------------------------------------------------------------------ PDF upload
+  function pickPdf() { $('#photoSheet').hidden = true; call('pickPdf'); }
+  function clampPage(n) {
+    const t = S.pdf.book ? S.pdf.book.pages : 1;
+    n = parseInt(n, 10); if (!(n >= 1)) n = 1;
+    return Math.min(n, t);
+  }
+  function goPage(n) {
+    if (!S.pdf.book) return;
+    n = clampPage(n);
+    S.pdf.page = n;
+    $('#pgNum').value = n;
+    $('#pageWait').hidden = false;
+    call('pdfPage', S.pdf.book.id, n);
+  }
+  function usePages() {
+    if (!S.pdf.book) return;
+    let a = clampPage($('#pgFrom').value), z = clampPage($('#pgTo').value);
+    if (z < a) [a, z] = [z, a];
+    if (z - a + 1 > 30) { toast('Pick at most 30 pages at a time'); return; }
+    $('#usePages').disabled = true;
+    call('attachPdf', S.pdf.book.id, a, z);
+  }
+
+  // ------------------------------------------------------------------ settings page
+  function keyCard(which) { return document.querySelector('.key-card[data-ai="' + which + '"]'); }
+  function showKeyStatus(j) {
+    [['claude', j.hasClaude, j.maskedClaude], ['openai', j.hasOpenai, j.maskedOpenai], ['gemini', j.hasKey, j.masked]].forEach(([w, has, masked]) => {
+      const st = keyCard(w).querySelector('.status');
+      st.className = 'status ' + (has ? 'ok' : 'bad');
+      st.textContent = has ? 'Key saved: ' + masked : 'No key yet.';
+    });
+  }
+  // ------------------------------------------------------------------ the teacher that learns the student
+  function adaptUi() {
+    let a = {};
+    try { a = JSON.parse(call('adaptInfo') || '{}'); } catch (e) { a = {}; }
+    $$('#adOn button').forEach((b) => b.classList.toggle('on', b.dataset.v === String(a.on !== false)));
+    $$('#adStyle button').forEach((b) => b.classList.toggle('on', b.dataset.v === (a.style || 'auto')));
+    const li = (t, xs) => xs && xs.length ? '<p><b>' + t + '</b></p><ul>' + xs.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '';
+    const box = $('#adInfo');
+    if (!box) return;
+    const body = li('How you learn', a.how) + li('Topics to work on', a.weak) + li('Recently studied', a.recent);
+    box.innerHTML = body || '<p class="small">Nothing learned yet — it starts noticing as you ask questions'
+      + (a.n ? ' (' + a.n + ' so far)' : '') + '.</p>';
+  }
+  function bindAdapt() {
+    $$('#adOn button').forEach((b) => { b.onclick = () => { call('adaptSet', 'on', b.dataset.v); adaptUi(); }; });
+    $$('#adStyle button').forEach((b) => { b.onclick = () => { call('adaptSet', 'style', b.dataset.v); adaptUi(); }; });
+    const r = $('#adReset');
+    if (r) r.onclick = () => { call('adaptReset'); adaptUi(); toast('Forgotten. It starts learning again from now.'); };
+  }
+  // ------------------------------------------------------------------ weak parts → quick tricks
+  function trickFor(topic, parts) {
+    const prev = S.mode;
+    setMode('trick', true);
+    send(topic ? 'Give me quick tricks and the key points in simple words for my weak parts in ' + topic + (parts ? ' (' + parts + ')' : '') + '.'
+      : 'Give me a short trick and the key point in simple words for this.');
+    setMode(prev, true);
+  }
+  function renderWeak() {
+    const box = $('#weakBox');
+    if (!box) return;
+    let a = {};
+    try { a = JSON.parse(call('adaptInfo') || '{}'); } catch (e) { a = {}; }
+    const wl = (a.weakList || []).slice(0, 5);
+    box.hidden = !wl.length || a.on === false;
+    if (box.hidden) return;
+    box.innerHTML = '<p class="small"><b>⚡ Your weak spots</b> — found from your questions, answers and marks. Tap one for quick tricks.</p>'
+      + wl.map((w, i) => '<button class="chap weak-chip" data-i="' + i + '"><b>' + esc(w.t) + '</b>'
+        + (w.parts ? '<small>' + esc(w.parts) + '</small>' : '') + '</button>').join('')
+      + (wl.length > 1 ? '<button class="chap weak-chip all" data-i="all"><b>All of them</b></button>' : '');
+    box.querySelectorAll('.weak-chip').forEach((b) => {
+      b.onclick = () => {
+        if (b.dataset.i === 'all') trickFor(wl.map((w) => w.t + (w.parts ? ' (' + w.parts + ')' : '')).join('; '), '');
+        else trickFor(wl[+b.dataset.i].t, wl[+b.dataset.i].parts);
+      };
+    });
+  }
+
+  // ------------------------------------------------------------------ credit saver: what was spent
+  function money(x) {
+    if (!(x > 0)) return '$0';
+    return x < 0.01 ? '$' + x.toFixed(4) : x < 1 ? '$' + x.toFixed(3) : '$' + x.toFixed(2);
+  }
+  function useUi() {
+    const box = $('#useInfo');
+    if (!box) return;
+    let u = {};
+    try { u = JSON.parse(call('usageInfo') || '{}'); } catch (e) { u = {}; }
+    const rows = [['claude', 'Claude'], ['openai', 'ChatGPT'], ['gemini', 'Gemini']].filter(([k]) => u[k] && u[k].n)
+      .map(([k, n]) => '<li>' + n + ': ' + (k === 'gemini' ? 'free plan' : money(u[k].cost)) + ' · ' + u[k].n + ' answers'
+        + (u[k].cached ? ' · ' + Math.round(100 * u[k].cached / Math.max(1, u[k].in)) + '% of input from cache' : '') + '</li>');
+    const total = (u.claude ? u.claude.cost || 0 : 0) + (u.openai ? u.openai.cost || 0 : 0);
+    box.innerHTML = rows.length
+      ? '<p><b>' + esc(u.month || 'This month') + '</b> — spent ' + money(total) + '</p><ul>' + rows.join('') + '</ul>'
+        + (u.saved > 0.0001 ? '<p class="small">Saved ≈ ' + money(u.saved) + ' compared with sending everything to Claude Sonnet.</p>' : '')
+        + '<p class="small">Estimates from the token counts the AIs report and their list prices; your account page shows the exact bill.</p>'
+      : '<p class="small">Nothing spent yet this month.</p>';
+  }
+  function checkTag(m) {
+    const c = m.checked || '';
+    const who = NAMES[c.split(':')[1]] || 'another AI';
+    if (c.startsWith('ok:')) return ' · ✔ checked by ' + who;
+    if (c.startsWith('fixed:')) return ' · ✔ corrected after ' + who + "'s check";
+    if (c.startsWith('warn:')) return ' · ⚠️ ' + who + ' found a possible mistake';
+    return '';
+  }
+  function costTag(m) {
+    if (m.error) return '';
+    if (m.ai === 'gemini') return ' · free';
+    return m.cost > 0 ? ' · ' + money(m.cost) : '';
+  }
+
+  function pictureAgain() {
+    const prev = S.mode;
+    setMode('visual', true);
+    send('I did not understand this fully. Teach it to me again with pictures.');
+    setMode(prev, true);
+  }
+
+  function openSettings() {
+    adaptUi();
+    useUi();
+    const j = JSON.parse(call('getKeyInfo') || '{}');
+    $$('.key-input').forEach((i) => { i.value = ''; });
+    showKeyStatus(j);
+    $('#version').textContent = 'Computer AI ' + (j.version || '');
+    $('#settings').hidden = false;
+  }
+  function refreshReady() {
+    const st = JSON.parse(call('init') || '{}');
+    S.hasKey = !!st.hasKey;
+    S.keys = { claude: !!st.hasClaude, openai: !!st.hasOpenai, gemini: !!st.hasGemini };
+    if (st.settings) { S.settings.ai = st.settings.ai; S.settings.first = st.settings.first; }
+    applyLook();
+    return st;
+  }
+  function closeSettings() { $('#settings').hidden = true; refreshReady(); noKeyBanner(); }
+
+  function clearAttachUi() {
+    S.attached = false; $('#attach').hidden = true; $('#attachImg').removeAttribute('src');
+    $('#attachLabel').textContent = 'Photo added';
+  }
+
+  function autoGrow() {
+    const i = $('#input'); i.style.height = 'auto'; i.style.height = Math.min(i.scrollHeight + 2, window.innerHeight * 0.34) + 'px';
+  }
+
+  // ------------------------------------------------------------------ wire up
+  function init() {
+    const st = JSON.parse(call('init') || '{}');
+    Object.assign(S.settings, st.settings || {});
+    S.hasKey = !!st.hasKey;
+    S.keys = { claude: !!st.hasClaude, openai: !!st.hasOpenai, gemini: !!st.hasGemini };
+    applyLook();
+
+    buildTopics();
+
+    $('#menuBtn').onclick = showChats;
+    $('#newBtn').onclick = newChat; $('#newBtn2').onclick = newChat;
+    $('#setBtn').onclick = openSettings;
+    $('#sendBtn').onclick = () => send();
+    $('#camBtn').onclick = () => { $('#photoSheet').hidden = false; };
+    $('#takePhoto').onclick = () => { $('#photoSheet').hidden = true; call('attach', 'camera'); };
+    $('#pickPhoto').onclick = () => { $('#photoSheet').hidden = true; call('attach', 'gallery'); };
+    $('#attachX').onclick = () => { call('clearAttach'); clearAttachUi(); };
+    $('#pdfBtn').onclick = pickPdf;
+    $('#pickPdfPages').onclick = pickPdf;
+    $('#pdfBack').onclick = () => { $('#pdfPage').hidden = true; };
+    $('#pdfCancel').onclick = () => call('cancelImport');
+    $('#prevPg').onclick = () => goPage(S.pdf.page - 1);
+    $('#nextPg').onclick = () => goPage(S.pdf.page + 1);
+    $('#pgNum').onchange = () => goPage($('#pgNum').value);
+    $('#zoomPg').onclick = () => $('#pageBox').classList.toggle('zoom');
+    $('#usePages').onclick = usePages;
+    $('#pgFrom').onchange = () => {
+      const a = clampPage($('#pgFrom').value), z = clampPage($('#pgTo').value);
+      $('#pgFrom').value = a; if (z < a || z - a >= 30) $('#pgTo').value = Math.min(a + 29, S.pdf.book ? S.pdf.book.pages : a);
+    };
+    // swipe left / right on the page to turn it (when not zoomed)
+    (function () {
+      let x0 = null, y0 = null;
+      const box = $('#pageBox');
+      box.addEventListener('touchstart', (e) => { if (e.touches.length === 1) { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; } }, { passive: true });
+      box.addEventListener('touchend', (e) => {
+        if (x0 == null || box.classList.contains('zoom')) { x0 = null; return; }
+        const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0;
+        x0 = null;
+        if (Math.abs(dx) > 70 && Math.abs(dx) > 2 * Math.abs(dy)) goPage(S.pdf.page + (dx < 0 ? 1 : -1));
+      }, { passive: true });
+    })();
+    $('#micBtn').onclick = () => { $('#micBtn').classList.add('listening'); call('voice', S.settings.lang); };
+    $('#input').addEventListener('input', autoGrow);
+    $$('.mode').forEach((b) => { b.onclick = () => { setMode(b.dataset.mode); if (b.dataset.mode === 'paper') openPaper(); }; });
+    bindAdapt();
+    let savedPaper = null;
+    try { savedPaper = JSON.parse(call('adaptInfo') || '{}').paper || null; } catch (e) { savedPaper = null; }
+    if (window.CodeBox) CodeBox.wire((n, ...a) => call(n, ...a), toast);
+    if (window.Papers) Papers.init({ subj: 'coms', saved: savedPaper, remember: (x) => call('adaptSet', 'paper', x), make: (t) => { setMode('paper', true); send(t); } });
+    $$('#paperSheet [data-close]').forEach((x) => { x.onclick = () => { $('#paperSheet').hidden = true; }; });
+    $('#lvBtn').onclick = openLvSheet;
+    $$('#lvSheet .lv-opt').forEach((b) => { b.onclick = () => { setNextLv(b.dataset.lv); $('#lvSheet').hidden = true; }; });
+    $$('#lvSheet [data-close]').forEach((x) => { x.onclick = () => { $('#lvSheet').hidden = true; }; });
+    $$('.mk').forEach((b) => { b.onclick = () => setMarks(+b.dataset.m); });
+    $$('.starter').forEach((b) => {
+      b.onclick = () => {
+        setMode(b.dataset.mode, true);
+        if (b.dataset.marks) setMarks(+b.dataset.marks);
+        send(b.dataset.q);
+      };
+    });
+    $$('[data-close]').forEach((el) => {
+      el.onclick = () => {
+        const w = el.closest('.sheet-wrap, .page');
+        if (w.id === 'settings') closeSettings(); else w.hidden = true;
+      };
+    });
+
+    // settings
+    $$('.seg[data-setting]').forEach((seg) => seg.querySelectorAll('button').forEach((b) => {
+      b.onclick = () => {
+        S.settings[seg.dataset.setting] = b.dataset.v;
+        call('setSetting', seg.dataset.setting, b.dataset.v);
+        if (seg.dataset.setting === 'level') buildTopics();
+        applyLook();
+        refreshReady();
+      };
+    }));
+    $$('.key-card').forEach((card) => {
+      const which = card.dataset.ai, input = card.querySelector('.key-input'), st = card.querySelector('.status');
+      card.querySelector('[data-k=paste]').onclick = () => { const k = call('pasteKey'); if (k) input.value = k; else toast('Clipboard is empty'); };
+      card.querySelector('[data-k=test]').onclick = () => {
+        st.className = 'status wait'; st.textContent = 'Testing the key…';
+        call('testKey', which, input.value.trim());
+      };
+      card.querySelector('[data-k=save]').onclick = () => {
+        const k = input.value.trim();
+        if (k.length < 20) { toast('Paste the whole key first'); return; }
+        call('saveKey', which, k);
+        refreshReady();
+        st.className = 'status ok'; st.textContent = 'Saved ✓ You can start asking now.';
+        input.value = '';
+      };
+      card.querySelector('[data-k=get]').onclick = (e) => call('openUrl', e.currentTarget.dataset.url);
+    });
+    $('#wipe').onclick = (e) => {
+      const b = e.currentTarget;
+      if (!b.dataset.armed) { b.dataset.armed = '1'; b.textContent = 'Tap again to delete every chat'; return; }
+      call('deleteAll'); newChat(); toast('All chats deleted');
+      delete b.dataset.armed; b.textContent = 'Delete all chats';
+    };
+
+    setMode('ask', true);
+    renderAll();
+    if (st.openChat) openChat(st.openChat);
+    if (!S.hasKey) setTimeout(openSettings, 300);
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
+})();

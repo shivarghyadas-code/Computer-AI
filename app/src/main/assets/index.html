@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>Computer AI</title>
+<link rel="stylesheet" href="lib/katex.min.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <header id="top">
+    <button class="icon" id="menuBtn" aria-label="Chats">
+      <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+    </button>
+    <div class="brand">
+      <svg class="atom" viewBox="0 0 48 48" aria-hidden="true">
+        <rect x="6" y="9" width="36" height="24" rx="3"/><path d="M19 40h10M24 33v7M19 17l-5 4.5 5 4.5M29 17l5 4.5-5 4.5"/>
+      </svg>
+      <div>
+        <div class="title">Computer AI</div>
+        <div class="sub" id="levelLabel">Class 11–12</div>
+      </div>
+    </div>
+    <button class="icon" id="pdfBtn" aria-label="Upload a PDF">
+      <svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9 12h7M9 16h7"/></svg>
+    </button>
+    <button class="icon" id="newBtn" aria-label="New chat">
+      <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+    <button class="icon" id="setBtn" aria-label="Settings">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+    </button>
+  </header>
+
+  <main id="feed">
+    <section id="welcome">
+      <h1>Your private computer science teacher</h1>
+      <p class="lead">From Class 11–12 COMS (Python, DBMS, AI, E-Commerce) to coding, BSc, BTech and MSc. Type it, say it, or snap a photo of the question or your code.</p>
+      <div id="weakBox" class="weak-box" hidden></div>
+      <div class="starters">
+        <button class="starter" data-mode="teach" data-q="Teach me Python lists from the very basics.">
+          <b>Teach me</b><span>Python lists, step by step like a tuition class</span></button>
+        <button class="starter" data-mode="ask" data-q="Find the output of this Python code and show the trace table:&#10;x = [1, 2, 3]&#10;for i in range(len(x)):&#10;    x[i] = x[i] * i&#10;print(x, sum(x))">
+          <b>Output</b><span>Trace a Python loop line by line</span></button>
+        <button class="starter" data-mode="ask" data-q="Create a STUDENT table (Roll, Name, Class, Marks), insert 5 rows, and write SQL to show the average marks of each class.">
+          <b>SQL</b><span>Make a table and query it — ▶ Run it here</span></button>
+        <button class="starter" data-mode="board" data-marks="5" data-q="Explain the three-level architecture of a DBMS with a diagram.">
+          <b>Exam answer</b><span>DBMS 3-level architecture, for 5 marks</span></button>
+        <button class="starter" data-mode="ask" data-q="Explain the difference between AI, Machine Learning and Deep Learning with examples.">
+          <b>AI</b><span>AI vs ML vs Deep Learning</span></button>
+        <button class="starter" data-mode="ask" data-q="Write a C program for binary search and find its time complexity.">
+          <b>BSc / BTech</b><span>Binary search in C with complexity</span></button>
+        <button class="starter" data-mode="formula" data-q="Revision sheet for SQL: DDL, DML, functions, GROUP BY and joins.">
+          <b>Revision sheet</b><span>All of SQL on one sheet</span></button>
+        <button class="starter" data-mode="practice" data-q="Practice set on Python Functions.">
+          <b>Practice</b><span>Python Functions questions with answers</span></button>
+      </div>
+      <p class="hint">📷 Tap the camera to solve a question or debug code from a photo. 📄 Upload a PDF (up to 1 GB) of a question paper or your answer sheet — pick <b>Check my work</b> to get it marked. ▶ SQL answers can be run right inside the app.</p>
+    </section>
+    <div id="msgs"></div>
+  </main>
+
+  <footer id="composer">
+    <div id="modes" role="tablist">
+      <button id="lvBtn" class="lv-chip" aria-label="How hard is the question">🎯 Auto</button>
+      <button class="mode on" data-mode="ask">Ask</button>
+      <button class="mode" data-mode="teach">Teach me</button>
+      <button class="mode" data-mode="visual">🖼️ Picture lesson</button>
+      <button class="mode" data-mode="trick">⚡ Quick tricks</button>
+      <button class="mode" data-mode="board">Exam answer</button>
+      <button class="mode" data-mode="quiz">Quiz me</button>
+      <button class="mode" data-mode="check">Check my work</button>
+      <button class="mode" data-mode="paper">📝 Question paper</button>
+      <button class="mode" data-mode="formula">Revision sheet</button>
+      <button class="mode" data-mode="practice">Practice</button>
+    </div>
+    <div id="marksRow" hidden>
+      <span>Marks:</span>
+      <button class="mk" data-m="1">1</button><button class="mk" data-m="2">2</button>
+      <button class="mk on" data-m="3">3</button><button class="mk" data-m="4">4</button>
+      <button class="mk" data-m="5">5</button><button class="mk" data-m="6">6</button>
+      <button class="mk" data-m="10">10</button>
+    </div>
+    <div id="chapters" hidden></div>
+    <div id="attach" hidden>
+      <img id="attachImg" alt="">
+      <span id="attachLabel">Photo added</span>
+      <button class="x" id="attachX" aria-label="Remove photo">✕</button>
+    </div>
+    <div class="bar">
+      <button class="icon round" id="camBtn" aria-label="Add photo">
+        <svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+      </button>
+      <textarea id="input" rows="1" placeholder="Ask any computer question…"></textarea>
+      <button class="icon round" id="micBtn" aria-label="Speak">
+        <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+      </button>
+      <button class="icon round send" id="sendBtn" aria-label="Send">
+        <svg viewBox="0 0 24 24" class="go"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+        <svg viewBox="0 0 24 24" class="stopi"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
+      </button>
+    </div>
+  </footer>
+</div>
+
+<!-- Chats drawer -->
+<div id="drawer" class="sheet-wrap" hidden>
+  <div class="scrim" data-close></div>
+  <aside class="drawer">
+    <div class="drawer-head">
+      <b>Your chats</b>
+      <button class="pill" id="newBtn2">+ New chat</button>
+    </div>
+    <div id="chatList"></div>
+    <p class="privacy">🔒 Chats are saved only on this phone.</p>
+  </aside>
+</div>
+
+<!-- How hard is the next question: picks the teaching agent (and, in Auto, the AI) -->
+<div id="lvSheet" class="sheet-wrap" hidden>
+  <div class="scrim" data-close></div>
+  <div class="sheet">
+    <b>How hard is your question?</b>
+    <button class="row-btn lv-opt" data-lv="">🎯 Let the app decide <span class="small" data-sub=""></span></button>
+    <button class="row-btn lv-opt" data-lv="easy">🟢 Easy <span class="small" data-sub="easy"></span></button>
+    <button class="row-btn lv-opt" data-lv="medium">🟡 Medium <span class="small" data-sub="medium"></span></button>
+    <button class="row-btn lv-opt" data-lv="hard">🔴 Hard <span class="small" data-sub="hard"></span></button>
+    <p class="small">Your choice is used for the next question, then it goes back to "Let the app decide".</p>
+  </div>
+</div>
+
+<!-- Question paper maker -->
+<div id="paperSheet" class="sheet-wrap" hidden>
+  <div class="scrim" data-close></div>
+  <div class="sheet paper-sheet">
+    <b>📝 Make a question paper</b>
+    <p class="small">Pick the level and the exam: the paper follows that exam's own pattern. New questions every time.</p>
+    <p class="small">Level</p>
+    <div class="seg grid-3" id="pLevel"></div>
+    <p class="small">Exam / semester</p>
+    <div class="seg grid-p" id="pExam"></div>
+    <div id="pInfo" class="p-info"></div>
+    <div id="pCustom" hidden>
+      <div class="range-row"><span>Full marks</span><input id="pMarks" type="number" inputmode="numeric" min="5" max="300" value="50">
+        <span>Time</span><input id="pTime" type="text" value="" placeholder="auto" style="width:90px"></div>
+    </div>
+    <div id="pCourseRow" hidden>
+      <div class="range-row"><select id="pSem" class="key-input"></select></div>
+      <input id="pCourse" class="key-input" type="text" placeholder="Paper / course">
+    </div>
+    <input id="pChapters" class="key-input" type="text" placeholder="Chapters (optional) — empty = full syllabus">
+    <div id="pChoiceRow">
+      <p class="small">Questions:</p>
+      <div class="seg" id="pChoice">
+        <button data-v="all">All compulsory</button>
+        <button data-v="or">With choices (OR)</button>
+      </div>
+    </div>
+    <div id="pLenRow" hidden>
+      <p class="small">Length:</p>
+      <div class="seg" id="pLen">
+        <button data-v="full">Full length</button>
+        <button data-v="half">Half (practice)</button>
+      </div>
+    </div>
+    <p class="small">Answers:</p>
+    <div class="seg" id="pAns">
+      <button data-v="yes">Answer key at the end</button>
+      <button data-v="no">Paper only</button>
+    </div>
+    <button class="pill primary wide" id="pMake">Make the paper</button>
+  </div>
+</div>
+
+<!-- what "Save as PDF" prints -->
+<div id="printArea"></div>
+
+<!-- Photo source sheet -->
+<div id="photoSheet" class="sheet-wrap" hidden>
+  <div class="scrim" data-close></div>
+  <div class="sheet">
+    <b>Add a photo or PDF</b>
+    <button class="row-btn" id="takePhoto">📷 Take a photo</button>
+    <button class="row-btn" id="pickPhoto">🖼️ Choose from gallery</button>
+    <button class="row-btn" id="pickPdfPages">📄 Upload a PDF <span class="small">answer sheet, question paper, notes · up to 1 GB</span></button>
+    <p class="small">Keep the whole question in the photo, flat and well lit.</p>
+  </div>
+</div>
+
+<!-- PDF upload progress -->
+<div id="pdfBusy" class="sheet-wrap" hidden>
+  <div class="scrim"></div>
+  <div class="sheet">
+    <b>📄 PDF</b>
+    <div class="prog"><i id="pdfBar"></i></div>
+    <div class="prog-row"><span id="pdfProgText">Opening the PDF…</span><button class="pill" id="pdfCancel">Cancel</button></div>
+  </div>
+</div>
+
+<!-- Page picker, only for a PDF longer than 30 pages -->
+<div id="pdfPage" class="page" hidden>
+  <header class="page-head">
+    <button class="icon" id="pdfBack" aria-label="Back">
+      <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+    </button>
+    <b id="pdfTitle">PDF</b>
+  </header>
+  <div class="page-body" id="pdfReader">
+    <p class="small" id="pdfNote"></p>
+    <div id="pageBox"><img id="pageImg" alt=""><div id="pageWait" class="typing"><i></i><i></i><i></i></div></div>
+    <div class="nav-row">
+      <button class="pill" id="prevPg">◀</button>
+      <span>Page <input id="pgNum" type="number" inputmode="numeric" min="1"> of <b id="pgTotal">0</b></span>
+      <button class="pill" id="nextPg">▶</button>
+      <button class="pill" id="zoomPg" aria-label="Zoom">🔍</button>
+    </div>
+    <section class="card">
+      <h3>Pages to send</h3>
+      <div class="range-row">
+        <span>From page</span><input id="pgFrom" type="number" inputmode="numeric" min="1">
+        <span>to</span><input id="pgTo" type="number" inputmode="numeric" min="1">
+      </div>
+      <button class="pill primary wide" id="usePages">Send these pages with my question</button>
+      <p class="small">Up to 30 pages at a time. Ask about the next pages in your next message.</p>
+    </section>
+  </div>
+</div>
+
+<!-- Settings -->
+<div id="settings" class="page" hidden>
+  <header class="page-head">
+    <button class="icon" data-close aria-label="Back">
+      <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+    </button>
+    <b>Settings</b>
+  </header>
+  <div class="page-body">
+    <section class="card">
+      <h3>Which AI answers</h3>
+      <div class="seg" data-setting="ai">
+        <button data-v="auto">Auto ✨</button>
+        <button data-v="all">All together</button>
+      </div>
+      <div class="seg seg-2nd" data-setting="ai">
+        <button data-v="claude">Claude</button>
+        <button data-v="openai">ChatGPT</button>
+        <button data-v="gemini">Gemini</button>
+      </div>
+      <div id="routeRow">
+        <p class="small"><b>Auto decides how hard each question is</b> and gives it to one AI. Choose who gets each kind:</p>
+        <div class="route"><span>Easy<small>explain, define, short doubts</small></span>
+          <div class="seg mini" data-setting="easy">
+            <button data-v="claude">Claude</button><button data-v="openai">ChatGPT</button><button data-v="gemini">Gemini</button>
+          </div></div>
+        <div class="route"><span>Medium<small>normal problems, lessons</small></span>
+          <div class="seg mini" data-setting="medium">
+            <button data-v="claude">Claude</button><button data-v="openai">ChatGPT</button><button data-v="gemini">Gemini</button>
+          </div></div>
+        <div class="route"><span>Hard<small>long, tricky, photo questions, checking</small></span>
+          <div class="seg mini" data-setting="hard">
+            <button data-v="claude">Claude</button><button data-v="openai">ChatGPT</button><button data-v="gemini">Gemini</button>
+          </div></div>
+        <p class="small">Hardest problems:</p>
+        <div class="seg" data-setting="teamhard">
+          <button data-v="off">One AI</button>
+          <button data-v="on">All AIs together</button>
+        </div>
+      </div>
+      <p class="small" style="margin-top:12px">Strongest model for hard problems (Claude Opus, ChatGPT Best):</p>
+      <div class="seg" data-setting="strong">
+        <button data-v="on">On</button>
+        <button data-v="off">Off</button>
+      </div>
+      <div id="firstRow">
+        <p class="small">Main AI: checks the others' answers when all AIs work together.</p>
+        <div class="seg" data-setting="first">
+          <button data-v="claude">Claude</button>
+          <button data-v="openai">ChatGPT</button>
+          <button data-v="gemini">Gemini</button>
+        </div>
+      </div>
+      <p class="small" id="aiNote"></p>
+    </section>
+
+    <section class="card key-card" data-ai="claude">
+      <h3>Claude API key</h3>
+      <p class="small">From console.anthropic.com. This is separate from a Claude.ai subscription: the API is paid with
+        prepaid credit, charged per question.</p>
+      <div class="status"></div>
+      <input class="key-input" type="password" autocomplete="off" placeholder="Paste your key here (sk-ant-…)">
+      <div class="btns">
+        <button class="pill" data-k="paste">Paste</button>
+        <button class="pill" data-k="test">Test key</button>
+        <button class="pill primary" data-k="save">Save</button>
+      </div>
+      <h3 class="sub-h">Claude model</h3>
+      <div class="seg" data-setting="cmodel">
+        <button data-v="haiku">Haiku</button>
+        <button data-v="sonnet">Sonnet</button>
+        <button data-v="opus">Opus</button>
+      </div>
+      <p class="small" id="cmodelNote"></p>
+      <button class="link" data-k="get" data-url="https://console.anthropic.com/settings/keys">Get a key → console.anthropic.com</button>
+    </section>
+
+    <section class="card key-card" data-ai="openai">
+      <h3>ChatGPT (OpenAI) API key</h3>
+      <p class="small">From platform.openai.com. This is separate from a ChatGPT Plus subscription: the API is paid with
+        prepaid credit, charged per question.</p>
+      <div class="status"></div>
+      <input class="key-input" type="password" autocomplete="off" placeholder="Paste your key here (sk-…)">
+      <div class="btns">
+        <button class="pill" data-k="paste">Paste</button>
+        <button class="pill" data-k="test">Test key</button>
+        <button class="pill primary" data-k="save">Save</button>
+      </div>
+      <h3 class="sub-h">ChatGPT model</h3>
+      <div class="seg" data-setting="omodel">
+        <button data-v="fast">Fast</button>
+        <button data-v="smart">Smart</button>
+        <button data-v="best">Best</button>
+      </div>
+      <p class="small" id="omodelNote"></p>
+      <button class="link" data-k="get" data-url="https://platform.openai.com/api-keys">Get a key → platform.openai.com</button>
+    </section>
+
+    <section class="card key-card" data-ai="gemini">
+      <h3>Gemini AI key</h3>
+      <p class="small">Google's Gemini is free. You can use the same key as your other apps.</p>
+      <div class="status"></div>
+      <input class="key-input" type="password" autocomplete="off" placeholder="Paste your key here (AIza… or AQ.…)">
+      <div class="btns">
+        <button class="pill" data-k="paste">Paste</button>
+        <button class="pill" data-k="test">Test key</button>
+        <button class="pill primary" data-k="save">Save</button>
+      </div>
+      <button class="link" data-k="get" data-url="https://aistudio.google.com/apikey">Get a free key → aistudio.google.com/apikey</button>
+    </section>
+
+    <section class="card">
+      <h3>Answer language</h3>
+      <div class="seg" data-setting="lang">
+        <button data-v="en">English</button>
+        <button data-v="bn">বাংলা</button>
+      </div>
+      <p class="small">বাংলা: explanations in Bengali, with code and technical terms in English as in your exam.</p>
+    </section>
+
+    <section class="card">
+      <h3>Level</h3>
+      <div class="seg grid2" data-setting="level">
+        <button data-v="board">Class 11–12</button>
+        <button data-v="jee">Coding</button>
+        <button data-v="ug">BSc / BTech</button>
+        <button data-v="pg">MSc</button>
+      </div>
+      <p class="small">Class 11–12: WBCHSE COMS board answers the way examiners want. Coding: programming, data structures
+        and algorithms, contests and interviews. BSc / BTech: university computer science. MSc: full depth, proofs and GATE / NET level. The topic list in Teach me and
+        Quiz me follows this level. You can still ask a question from any level.</p>
+    </section>
+
+    <section class="card" id="saverCard">
+      <h3>💰 Credit saver</h3>
+      <div class="seg" data-setting="saver">
+        <button data-v="on">On ✨</button>
+        <button data-v="off">Off</button>
+      </div>
+      <p class="small">On: the free Gemini key answers easy and medium questions; Claude and ChatGPT answer the hard ones,
+        check answer sheets and make papers — each with the smallest model that does the job well (Haiku / Luna for easy,
+        Haiku / Terra for medium, Sonnet / Sol for hard). Opus and Astra only when you pick Hard yourself or tap
+        ↻ Try again (each Try again uses a stronger model). Answers get the length the question needs, and the long
+        teacher instructions are cached, so follow-up questions cost much less.</p>
+      <p class="small"><b>✅ Double-check answers</b> — recommended for exams</p>
+      <div class="seg" data-setting="verify">
+        <button data-v="on">On ✅</button>
+        <button data-v="off">Off</button>
+      </div>
+      <p class="small">A second AI (free Gemini first, else a small model) solves the question again and checks the answer
+        like a strict board examiner: every number, unit, sign, equation and step. Only if it finds a real mistake does a
+        stronger model write the answer again. Costs a little; most answers pass the check.</p>
+      <div id="useInfo" class="ad-info"></div>
+    </section>
+
+    <section class="card" id="adaptCard">
+      <h3>🧠 Your teacher learns you</h3>
+      <p class="small">The app notices how you learn — when you ask for pictures, say you didn't understand, want it simpler,
+        shorter or deeper, and which topics are hard for you (from your questions and your checked answer sheets) — and
+        teaches you that way. It also remembers your question-paper choices. All of it stays on this phone.</p>
+      <div class="seg" id="adOn"><button data-v="true">Learning on</button><button data-v="false">Off</button></div>
+      <p class="small">How to teach me</p>
+      <div class="seg grid2" id="adStyle">
+        <button data-v="auto">Auto ✨</button><button data-v="visual">Pictures first 🖼️</button>
+        <button data-v="steps">Step by step</button><button data-v="short">Short</button>
+      </div>
+      <div id="adInfo" class="ad-info"></div>
+      <button class="pill" id="adReset">Forget what it learned</button>
+    </section>
+
+    <section class="card">
+      <h3>Look</h3>
+      <div class="seg" data-setting="theme">
+        <button data-v="light">Light</button>
+        <button data-v="dark">Dark</button>
+      </div>
+      <div class="seg" data-setting="size">
+        <button data-v="s">A</button>
+        <button data-v="m">A+</button>
+        <button data-v="l">A++</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>Privacy</h3>
+      <p class="small">There is no account and no login. Your chats and photos are stored only inside this app on your phone.
+        Only the question you send goes to the AI you chose (Anthropic's Claude or Google's Gemini) to get the answer.
+        Anthropic does not train on API questions by default. On Gemini's free plan Google may use them to improve its AI,
+        so don't send personal photos there.</p>
+      <button class="pill danger" id="wipe">Delete all chats</button>
+    </section>
+    <p class="small center" id="version"></p>
+  </div>
+</div>
+
+<div id="toast" hidden></div>
+
+<script src="lib/katex.min.js"></script>
+<script src="lib/marked.min.js"></script>
+<script src="lib/purify.min.js"></script>
+<script src="plot.js"></script>
+<script src="code.js"></script>
+<script src="render.js"></script>
+<script src="booklet.js"></script>
+<script src="papers.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

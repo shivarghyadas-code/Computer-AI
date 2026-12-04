@@ -1,0 +1,1580 @@
+package com.shivarghya.computer;
+
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.MediaStore;
+import android.speech.RecognizerIntent;
+import android.util.Base64;
+import android.view.View;
+import android.view.Window;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * The whole screen is a local web page (assets/index.html) so that formulas and diagrams look right.
+ * This class is the bridge: Gemini calls, photos, voice, and saving chats on the phone.
+ */
+public final class MainActivity extends Activity {
+    private static final int REQ_CAMERA = 1, REQ_GALLERY = 2, REQ_VOICE = 3, REQ_PDF = 4;
+    private static final int MAX_TURNS = 24, MAX_IMAGES_SENT = 40;
+
+    private WebView web;
+    private Store store;
+    private Adapt adapt;
+    private Chats chats;
+    private Pdfs pdfs;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService work = Executors.newSingleThreadExecutor();
+    private final ExecutorService photos = Executors.newSingleThreadExecutor();
+    private final ExecutorService pdfWork = Executors.newSingleThreadExecutor();     // copies PDFs in, draws pages
+    private final AtomicInteger pageSeq = new AtomicInteger();
+    private volatile boolean[] importCancel;
+    private volatile String pendingPdfLabel;
+    private volatile String nextLevel = "";
+
+    private volatile Gemini.Call current;
+    private volatile boolean pageReady;
+    private final List<String> queued = new ArrayList<>();
+    private Intent incoming;
+
+    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
+    @Override
+    protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        store = new Store(this);
+        adapt = new Adapt(this);
+        chats = new Chats(this);
+        pdfs = new Pdfs(this);
+        pdfWork.execute(() -> {
+            pdfs.clearAll();
+            deleteTree(new File(getFilesDir(), "pdfs"));   // the short-lived "PDF books" library of v1.0.3
+        });
+        boolean dark = "dark".equals(store.get("theme"));
+
+        web = new WebView(this);
+        web.setBackgroundColor(dark ? 0xFF11121A : 0xFFF4F5FB);
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setDomStorageEnabled(false);
+        s.setSupportZoom(false);
+        s.setTextZoom(100);
+        s.setMediaPlaybackRequiresUserGesture(true);
+        web.addJavascriptInterface(new Bridge(), "PA");
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                String u = r.getUrl().toString();
+                if (u.startsWith("file:///android_asset/")) return false;
+                openLink(u);
+                return true;
+            }
+
+            @Override
+            public void onPageFinished(WebView v, String url) {
+                pageReady = true;
+                for (String js : queued) web.evaluateJavascript(js, null);
+                queued.clear();
+                if (incoming != null) { handleIncoming(incoming); incoming = null; }
+            }
+        });
+        setContentView(web);
+        bars(dark);
+        incoming = getIntent();
+        web.loadUrl("file:///android_asset/index.html");
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (pageReady) handleIncoming(intent); else incoming = intent;
+    }
+
+    /** Text or a photo shared to the app from another app (WhatsApp, Gallery, a PDF reader…). */
+    private void handleIncoming(Intent i) {
+        if (i == null) return;
+        String a = i.getAction();
+        if (Intent.ACTION_PROCESS_TEXT.equals(a)) {
+            CharSequence t = i.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT);
+            if (t != null) js("App.setInput(" + q(t.toString()) + ")");
+        } else if (Intent.ACTION_VIEW.equals(a) && i.getData() != null) {
+            importPdf(i.getData());
+        } else if (Intent.ACTION_SEND.equals(a)) {
+            String type = i.getType();
+            if ("application/pdf".equals(type)) {
+                Uri u = i.getParcelableExtra(Intent.EXTRA_STREAM);
+                if (u != null) importPdf(u);
+            } else if (type != null && type.startsWith("image/")) {
+                Uri u = i.getParcelableExtra(Intent.EXTRA_STREAM);
+                if (u != null) loadPhoto(u);
+            } else {
+                String t = i.getStringExtra(Intent.EXTRA_TEXT);
+                if (t != null) js("App.setInput(" + q(t) + ")");
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private static String q(String s) { return JSONObject.quote(s == null ? "" : s); }
+
+    /** Run JavaScript on the page (waits until the page has loaded). */
+    private void js(String code) {
+        main.post(() -> {
+            if (web == null) return;
+            if (pageReady) web.evaluateJavascript(code, null); else queued.add(code);
+        });
+    }
+
+    private void toast(String msg) { js("App.toast(" + q(msg) + ")"); }
+
+    private void openLink(String u) {
+        if (u == null || !u.startsWith("https://")) return;
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u)));
+        } catch (ActivityNotFoundException e) {
+            toast("No browser found.");
+        }
+    }
+
+    private void bars(boolean dark) {
+        Window w = getWindow();
+        int bg = dark ? 0xFF1B1D29 : 0xFFFFFFFF;
+        w.setStatusBarColor(bg);
+        w.setNavigationBarColor(bg);
+        View d = w.getDecorView();
+        int f = d.getSystemUiVisibility();
+        int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        d.setSystemUiVisibility(dark ? (f & ~light) : (f | light));
+    }
+
+    private String version() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private File pendingPhoto() { return new File(getCacheDir(), "pending.jpg"); }
+    private File pendingThumb() { return new File(getCacheDir(), "pending_t.jpg"); }
+
+    /** PDF pages waiting to be sent: 0.jpg, 1.jpg … and t.jpg (thumbnail of the first). */
+    private File pendingPdfDir() {
+        File d = new File(getCacheDir(), "pdfpend");
+        //noinspection ResultOfMethodCallIgnored
+        d.mkdirs();
+        return d;
+    }
+
+    private void clearPendingPdf() {
+        pendingPdfLabel = null;
+        File[] fs = pendingPdfDir().listFiles();
+        if (fs != null) for (File f : fs) {
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        }
+    }
+
+    private void clearPending() {
+        //noinspection ResultOfMethodCallIgnored
+        pendingPhoto().delete();
+        //noinspection ResultOfMethodCallIgnored
+        pendingThumb().delete();
+        clearPendingPdf();
+    }
+
+    // ------------------------------------------------------------------ PDF books
+
+    private static void deleteTree(File f) {
+        File[] kids = f.listFiles();
+        if (kids != null) for (File k : kids) deleteTree(k);
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
+    }
+
+    /**
+     * Uploads a PDF (answer script, question paper, notes…). Up to 30 pages: every page is attached to the next
+     * question at once. Longer: the student picks which pages (App.onPdfPick).
+     */
+    private void importPdf(Uri uri) {
+        if (importCancel != null) { toast("A PDF is already being uploaded. Wait for it to finish."); return; }
+        final boolean[] cancel = {false};
+        importCancel = cancel;
+        js("App.onPdfProgress(0, " + q("Opening the PDF…") + ")");
+        pdfWork.execute(() -> {
+            JSONObject m = null;
+            try {
+                final long[] last = {0};
+                m = pdfs.importPdf(getContentResolver(), uri, (done, total) -> {
+                    long now = System.currentTimeMillis();
+                    if (now - last[0] < 250) return;
+                    last[0] = now;
+                    int pct = total > 0 ? (int) Math.min(99, done * 100 / total) : -1;
+                    js("App.onPdfProgress(" + pct + "," + q("Uploading… " + Pdfs.mb(done)
+                            + (total > 0 ? " of " + Pdfs.mb(total) : "")) + ")");
+                }, cancel);
+            } catch (Pdfs.Cancelled e) {
+                toast("Stopped. The PDF was not added.");
+            } catch (Exception e) {
+                toast(e.getMessage() == null ? "Could not open that PDF." : e.getMessage());
+            } finally {
+                importCancel = null;
+            }
+            if (m == null) { js("App.onPdfDone()"); return; }
+            int pages = m.optInt("pages");
+            if (pages <= Pdfs.MAX_PAGES_PER_QUESTION) {
+                attachPages(m, 1, pages);
+            } else {
+                js("App.onPdfDone()");
+                js("App.onPdfPick(" + q(m.toString()) + ")");
+            }
+        });
+    }
+
+    /** Draws pages first..last (1-based) as pictures to go with the next question. Runs on pdfWork. */
+    private void attachPages(JSONObject meta, int first, int last) {
+        String id = meta.optString("id"), name = meta.optString("name");
+        int count = last - first + 1;
+        int side = count <= 10 ? Pdfs.AI_SIDE : Pdfs.AI_SIDE_MANY, quality = count <= 10 ? 85 : 78;
+        try {
+            //noinspection ResultOfMethodCallIgnored
+            pendingPhoto().delete();
+            //noinspection ResultOfMethodCallIgnored
+            pendingThumb().delete();
+            clearPendingPdf();
+            File dir = pendingPdfDir();
+            byte[] thumb = null;
+            for (int pg = first; pg <= last; pg++) {
+                js("App.onPdfProgress(" + ((pg - first) * 100 / count) + ","
+                        + q("Reading page " + (pg - first + 1) + " of " + count + "…") + ")");
+                Bitmap b = pdfs.draw(id, pg - 1, side);
+                try {
+                    Pdfs.write(Pdfs.jpeg(b, quality), new File(dir, (pg - first) + ".jpg"));
+                    if (thumb == null) {
+                        Bitmap sm = Pdfs.shrink(b, Pdfs.THUMB_SIDE);
+                        thumb = Pdfs.jpeg(sm, 72);
+                        if (sm != b) sm.recycle();
+                        Pdfs.write(thumb, new File(dir, "t.jpg"));
+                    }
+                } finally {
+                    b.recycle();
+                }
+            }
+            int total = meta.optInt("pages");
+            String label = count == total ? "“" + name + "” (" + total + (total == 1 ? " page)" : " pages)")
+                    : (first == last ? "page " + first : "pages " + first + "–" + last) + " of “" + name + "”";
+            pendingPdfLabel = label;
+            js("App.onAttach(" + q(dataUrl(thumb)) + "," + q(label) + ")");
+        } catch (Exception e) {
+            clearPendingPdf();
+            toast(e.getMessage() == null ? "Could not read the PDF's pages." : e.getMessage());
+        } catch (OutOfMemoryError e) {
+            clearPendingPdf();
+            toast("Those pages are too big. Try fewer pages.");
+        } finally {
+            js("App.onPdfDone()");
+        }
+    }
+
+    private static String dataUrl(byte[] jpg) { return "data:image/jpeg;base64," + Base64.encodeToString(jpg, Base64.NO_WRAP); }
+
+    private void loadPhoto(Uri uri) {
+        photos.execute(() -> {
+            try {
+                clearPendingPdf();
+                byte[] t = Photos.prepare(getContentResolver(), uri, pendingPhoto(), pendingThumb());
+                js("App.onAttach(" + q("data:image/jpeg;base64," + Base64.encodeToString(t, Base64.NO_WRAP)) + ")");
+            } catch (Exception e) {
+                clearPending();
+                toast(e.getMessage() == null ? "Could not open that photo." : e.getMessage());
+            } catch (OutOfMemoryError e) {
+                clearPending();
+                toast("That photo is too big. Try another one.");
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ asking Gemini
+
+    private static final String[] MODES = {"ask", "teach", "visual", "trick", "board", "quiz", "check", "formula", "practice", "paper"};
+
+    private static String validMode(String m) {
+        for (String x : MODES) if (x.equals(m)) return m;
+        return "ask";
+    }
+
+    /** Builds the conversation for Gemini from the saved chat. */
+    private JSONArray contents(JSONObject chat) throws JSONException, IOException {
+        JSONArray ms = chat.getJSONArray("messages");
+        String id = chat.getString("id"), level = store.get("level");
+        int start = Math.max(0, ms.length() - MAX_TURNS);
+        // photos and PDF pages: only the most recent ones are sent again, to keep it fast and cheap
+        int imagesLeft = MAX_IMAGES_SENT;
+        boolean[] sendPhoto = new boolean[ms.length()];
+        for (int i = ms.length() - 1; i >= start; i--) {
+            int n = images(ms.getJSONObject(i)).size();
+            if (n > 0 && n <= imagesLeft) { sendPhoto[i] = true; imagesLeft -= n; }
+        }
+
+        JSONArray out = new JSONArray();
+        String lastRole = "";
+        JSONArray parts = null;
+        for (int i = start; i < ms.length(); i++) {
+            JSONObject m = ms.getJSONObject(i);
+            if (m.optBoolean("error")) continue;
+            String role = "model".equals(m.optString("role")) ? "model" : "user";
+            if (out.length() == 0 && role.equals("model")) continue;   // must start with the student
+            if (!role.equals(lastRole)) {
+                parts = new JSONArray();
+                out.put(new JSONObject().put("role", role).put("parts", parts));
+                lastRole = role;
+            }
+            if (role.equals("user")) {
+                List<String> imgs = images(m);
+                String pdf = m.optString("pdf");
+                if (!imgs.isEmpty()) {
+                    if (sendPhoto[i]) {
+                        if (!pdf.isEmpty()) {
+                            parts.put(new JSONObject().put("text", "[Attached PDF: " + pdf + ", one picture per page, "
+                                    + "in order. Page numbers are the PDF's own page numbers. Read every page.]"));
+                        }
+                        for (String name : imgs) {
+                            File f = chats.image(id, name);
+                            if (f == null) continue;
+                            parts.put(new JSONObject().put("inlineData", new JSONObject().put("mimeType", "image/jpeg")
+                                    .put("data", Base64.encodeToString(pageBytes(f, m, 1600), Base64.NO_WRAP))));
+                        }
+                    } else {
+                        parts.put(new JSONObject().put("text", pdf.isEmpty() ? "[The student sent a photo here earlier.]"
+                                : "[The student sent the PDF " + pdf + " here earlier.]"));
+                    }
+                }
+                String mode = m.optString("mode", "ask");
+                String text = m.optString("text").trim();
+                if (text.isEmpty()) {
+                    text = "check".equals(mode) ? (pdf.isEmpty() ? "Check my solution in the photo." : "Check my answers in the PDF.")
+                            : "quiz".equals(mode) ? "Quiz me on the topic in the photo."
+                            : "teach".equals(mode) ? "Teach me the topic of the question in the photo."
+                            : "formula".equals(mode) ? "Give me the revision sheet for the topic in the photo."
+                            : "practice".equals(mode) ? "Make a practice set on the topic in the photo."
+                            : !pdf.isEmpty() ? "Read the PDF. If it has questions, solve them step by step; "
+                                    + "if it is my own written work, check it."
+                            : "Solve or explain the computer question in the photo (if it is code, find its output or its errors).";
+                }
+                String note = Tutor.modeNote(mode, m.optInt("marks"), level);
+                String an = adapt.messageNote(mode, text);
+                if (!an.isEmpty()) note = note.isEmpty() ? an : note + "\n\n" + an;
+                if ("check".equals(mode)) {
+                    String bk = bookletNote(m.optString("text"));
+                    if (!bk.isEmpty()) note = (note.isEmpty() ? "" : note + "\n\n") + bk;
+                }
+                if ("check".equals(mode) && countImages(m) > 0 && !note.contains("[MARK MY SCRIPT ON THE PAGES") && !note.contains("```marks")) {
+                    note = (note.isEmpty() ? "" : note + "\n\n") + Tutor.markupNote(countImages(m), level);
+                }
+                parts.put(new JSONObject().put("text", note.isEmpty() ? text : text + "\n\n" + note));
+            } else {
+                String t = m.optString("text");
+                if (m.optBoolean("second")) t = "(Second opinion, from another AI:)\n" + t;
+                parts.put(new JSONObject().put("text", t));
+            }
+        }
+        return out;
+    }
+
+    /** Picture files of a message: a PDF's pages ("imgs"), or one photo ("img"). */
+    private static List<String> images(JSONObject m) {
+        List<String> out = new ArrayList<>();
+        JSONArray a = m.optJSONArray("imgs");
+        if (a != null) {
+            for (int k = 0; k < a.length(); k++) if (!a.optString(k).isEmpty()) out.add(a.optString(k));
+        } else if (!m.optString("img").isEmpty()) {
+            out.add(m.optString("img"));
+        }
+        return out;
+    }
+
+    /** In "Check my work" with photos: draw the red-ink marks on the pages and save the PDF. */
+    /** The AI that double-checks an answer: a different one, free Gemini first; the same one if it is the only key. */
+    private String checker(String ai) {
+        for (String a : new String[]{"gemini", "claude", "openai"}) if (!a.equals(ai) && store.has(a)) return a;
+        return store.has(ai) ? ai : null;
+    }
+
+    /**
+     * Double-check: a second AI re-solves the question and checks the answer like a strict examiner (a small or free
+     * model). Only if it finds a real mistake does a stronger model write the answer again. Returns
+     * {text, model, ai, null, "ok:checker" | "fixed:checker" | "warn:checker"} or null when no check could be done.
+     */
+    private String[] doubleCheck(String ai, int size, String sys, JSONArray conv, String[] r, Gemini.Call call,
+                                 Gemini.Listener l, String chatId, int level, String qmode, int marks) throws Exception {
+        String who = checker(ai);
+        if (who == null || call.cancelled) return null;
+        String pt = store.tier.get(), pe = store.effort.get();
+        Integer pc = store.cap.get();
+        try {
+            js("App.toast(" + q("🔎 Double-checking the answer…") + ")");
+            JSONObject v;
+            try {
+                store.tier.set("t1");
+                store.cap.set(2500);
+                store.effort.set("medium");
+                String[] vr = ask(who, Verify.SYSTEM, Verify.conversation(conv, r[0]), call, s -> { }, chatId);
+                v = Verify.verdict(vr[0]);
+            } catch (Gemini.Cancelled e) {
+                throw e;
+            } catch (Exception e) {
+                return null;
+            }
+            if (v == null) return null;
+            if (!Verify.major(v)) return new String[]{r[0], r[1], r[2], null, "ok:" + who};
+            // a real mistake: a stronger model writes it again, told what was found
+            String redo = store.has("claude") ? "claude" : store.has("openai") ? "openai" : ai;
+            int big = Math.min(3, Math.max(2, size + 1));
+            store.tier.set("t" + big);
+            store.cap.set(Math.max(6000, Saver.cap(qmode, level, marks)));
+            store.effort.set(Saver.effort(big));
+            js("App.toast(" + q("✏️ A mistake was found — writing the answer again carefully…") + ")");
+            try {
+                String[] r2 = ask(redo, sys + Verify.redoNote(v), conv, call, l, chatId);
+                return new String[]{r2[0], r2[1], r2[2], null, "fixed:" + who};
+            } catch (Gemini.Cancelled e) {
+                throw e;
+            } catch (Exception e) {
+                StringBuilder w = new StringBuilder(r[0]).append("\n\n> ⚠️ **Double-check:** another AI thinks this may contain a mistake:");
+                JSONArray is = v.optJSONArray("issues");
+                for (int i = 0; is != null && i < Math.min(5, is.length()); i++) w.append("\n> - ").append(is.optString(i));
+                l.onText(w.toString());
+                return new String[]{w.toString(), r[1], r[2], null, "warn:" + who};
+            }
+        } finally {
+            if (pt == null) store.tier.remove(); else store.tier.set(pt);
+            if (pc == null) store.cap.remove(); else store.cap.set(pc);
+            if (pe == null) store.effort.remove(); else store.effort.set(pe);
+        }
+    }
+
+    /** An AI that can look at one page and point at things on it: Gemini first (best at positions), then Claude, ChatGPT. */
+    private Locate.Vision vision() {
+        final String ai = store.has("gemini") ? "gemini" : store.has("claude") ? "claude" : store.has("openai") ? "openai" : null;
+        if (ai == null) return null;
+        return (jpg, prompt) -> {
+            JSONArray conv = new JSONArray().put(new JSONObject().put("role", "user").put("parts", new JSONArray()
+                    .put(new JSONObject().put("inlineData", new JSONObject().put("mimeType", "image/jpeg").put("data", Locate.b64(jpg))))
+                    .put(new JSONObject().put("text", prompt))));
+            String sys = "You find handwriting on scanned answer-script pages with exact coordinates. Reply with JSON only.";
+            Gemini.Listener none = s -> { };
+            store.tier.set("t1");          // finding words on a page needs no big model
+            store.cap.set(4000);
+            store.effort.set("low");
+            try {
+                String[] r = "claude".equals(ai) ? Claude.answer(store, sys, conv, new Gemini.Call(), none)
+                        : "openai".equals(ai) ? OpenAI.answer(store, sys, conv, new Gemini.Call(), none)
+                        : Gemini.answer(store, sys, conv, new Gemini.Call(), none);
+                return r[0];
+            } finally {
+                store.tier.remove();
+                store.cap.remove();
+                store.effort.remove();
+            }
+        };
+    }
+
+    /** In "Check my work" the pages go with a faint coordinate grid, so the AI can say where each mistake is. */
+    private static byte[] pageBytes(File f, JSONObject m, int side) throws java.io.IOException {
+        if ("check".equals(m.optString("mode"))) {
+            byte[] g = Markup.gridJpeg(f, side);
+            if (g != null) return g;
+        }
+        return Chats.readAll(f);
+    }
+
+    private void markScript(JSONObject chat, JSONObject reply, StringBuilder notes) {
+        try {
+            JSONArray ms = chat.getJSONArray("messages");
+            JSONObject q = null;
+            for (int i = ms.length() - 1; i >= 0; i--) {
+                if ("user".equals(ms.getJSONObject(i).optString("role"))) { q = ms.getJSONObject(i); break; }
+            }
+            if (q == null || !"check".equals(q.optString("mode"))) return;
+            List<String> names = new ArrayList<>();
+            JSONArray ia = q.optJSONArray("imgs");
+            if (ia != null && ia.length() > 0) { for (int k = 0; k < ia.length(); k++) names.add(ia.optString(k)); }
+            else if (!q.optString("img").isEmpty()) names.add(q.optString("img"));
+            if (names.isEmpty()) return;
+            String id = chat.getString("id");
+            List<File> pages = new ArrayList<>();
+            for (String n : names) {
+                File f = chats.image(id, n);
+                if (f != null) pages.add(f);
+            }
+            JSONObject marks = Markup.parse(reply.optString("text"));
+            if (marks != null) toast("Marking your script in red ink…");
+            if (marks == null) {
+                if (notes.length() > 0) notes.append(' ');
+                notes.append("(The red-ink marked script could not be drawn this time. Tap Try again for it.)");
+                return;
+            }
+            js("App.toast(" + q("Finding the exact spots on each page…") + ")");
+            Markup.useFont(getAssets());
+            Locate.refine(marks, pages, vision());
+            String pdf = "m" + System.currentTimeMillis() + ".pdf";
+            File out = new File(chats.imageDir(id), pdf);
+            if (Markup.makePdf(marks, pages, out, Chats.title(q.optString("text")))) {
+                reply.put("marked", pdf);
+                JSONObject t = marks.optJSONObject("total");
+                if (t != null) reply.put("score", Markup.num(t.opt("got")) + "/" + Markup.num(t.opt("max")));
+            }
+        } catch (Exception | OutOfMemoryError e) {
+            if (notes.length() > 0) notes.append(' ');
+            notes.append("(Could not draw the red-ink marked script: ").append(e.getMessage()).append(")");
+        }
+    }
+
+    private static final java.util.regex.Pattern SERIAL = java.util.regex.Pattern.compile("\\b(0\\d{6})\\b");
+    private static final java.util.regex.Pattern QBNO = java.util.regex.Pattern.compile(
+            "(?i)(?:q\\.?\\s*b\\.?\\s*(?:sl\\.?\\s*)?no\\.?|booklet\\s*(?:no\\.?|number)?|model\\s*paper|paper\\s*no\\.?)\\s*[:#-]?\\s*(\\d{1,3})\\b");
+
+    /**
+     * If the student's message names the Serial No. or Q.B. Sl. No. of a paper this app made, the paper and its
+     * answer key go with the answer script, so the AI marks it against exactly that paper.
+     */
+    private String bookletNote(String text) {
+        if (text == null || text.isEmpty()) return "";
+        String serial = null;
+        java.util.regex.Matcher m = SERIAL.matcher(text);
+        if (m.find()) serial = m.group(1);
+        if (serial == null || store.bookletChat(serial) == null) {
+            java.util.regex.Matcher q2 = QBNO.matcher(text);
+            if (q2.find()) serial = store.bookletSerial(Integer.parseInt(q2.group(1)));
+        }
+        if (serial == null) return "";
+        String chatId = store.bookletChat(serial);
+        JSONObject c = chatId == null ? null : chats.load(chatId);
+        JSONArray ms = c == null ? null : c.optJSONArray("messages");
+        if (ms == null) return "";
+        for (int i = 0; i < ms.length(); i++) {
+            JSONObject x = ms.optJSONObject(i);
+            JSONObject bk = x == null ? null : x.optJSONObject("booklet");
+            if (bk == null || !serial.equals(bk.optString("serial"))) continue;
+            String paper = x.optString("text");
+            if (paper.length() > 60000) paper = paper.substring(0, 60000);
+            return "[THIS ANSWER SCRIPT IS FOR MY MODEL QUESTION PAPER Q.B. Sl. No. " + bk.optString("qb") + " (Serial No. "
+                    + serial + ", Paper Code " + bk.optString("code") + "). The full paper, with its answer key and marking "
+                    + "scheme if it has one, is below. Mark strictly against THIS paper: use its question numbers, its full "
+                    + "marks for each question and its marking scheme; if I attempted a question that is not in the paper, "
+                    + "say so.\n=== PAPER ===\n" + paper + "\n=== END OF PAPER ===]";
+        }
+        return "";
+    }
+
+    private static String aiName(String ai) {
+        switch (ai == null ? "" : ai) {
+            case "claude": return "Claude";
+            case "openai": return "ChatGPT";
+            case "team": return "The AIs together";
+            default: return "Gemini";
+        }
+    }
+
+    private static String friendly(String ai, Throwable e) {
+        if ("claude".equals(ai)) return Claude.friendly(e);
+        if ("openai".equals(ai)) return OpenAI.friendly(e);
+        return Gemini.friendly(e);
+    }
+
+    /** One AI answers. Returns {text, model, ai, teamJson or null}. "team": every AI with a key, then compared. */
+    private String[] ask(String ai, String sys, JSONArray conv, Gemini.Call call, Gemini.Listener l, String chatId)
+            throws Exception {
+        if ("team".equals(ai)) return team(sys, conv, call, l, chatId);
+        String[] r = "claude".equals(ai) ? Claude.answer(store, sys, conv, call, l)
+                : "openai".equals(ai) ? OpenAI.answer(store, sys, conv, call, l)
+                : Gemini.answer(store, sys, conv, call, l);
+        return new String[]{r[0], r[1], ai, null};
+    }
+
+    private static JSONObject lastUser(JSONObject chat) {
+        JSONArray ms = chat.optJSONArray("messages");
+        if (ms != null) for (int i = ms.length() - 1; i >= 0; i--) {
+            JSONObject m = ms.optJSONObject(i);
+            if (m != null && "user".equals(m.optString("role"))) return m;
+        }
+        return new JSONObject();
+    }
+
+    private static int countImages(JSONObject m) {
+        JSONArray a = m.optJSONArray("imgs");
+        if (a != null && a.length() > 0) return a.length();
+        JSONObject pdf = m.optJSONObject("pdf");   // PDF pages picked but not drawn yet
+        if (pdf != null) return Math.max(1, pdf.optInt("to") - pdf.optInt("from") + 1);
+        return m.optString("img").isEmpty() ? 0 : 1;
+    }
+
+    /** The hardness of the chat's last question (Router.EASY / MEDIUM / HARD): the student's choice, or judged. */
+    private int levelOf(JSONObject chat) {
+        JSONObject q = lastUser(chat);
+        switch (q.optString("hard")) {
+            case "easy": return Router.EASY;
+            case "medium": return Router.MEDIUM;
+            case "hard": return Router.HARD;
+            default: break;
+        }
+        return Router.level(q.optString("mode", "ask"), q.optString("text"), countImages(q), q.optInt("marks"),
+                store.get("level"));
+    }
+
+    /** In a lesson or quiz, the AI that is already teaching keeps going, so the lesson stays consistent. */
+    private static String lessonAi(JSONObject chat) {
+        JSONObject q = lastUser(chat);
+        String mode = q.optString("mode");
+        if (!"teach".equals(mode) && !"quiz".equals(mode)) return null;
+        JSONArray ms = chat.optJSONArray("messages");
+        if (ms == null) return null;
+        boolean skippedQuestion = false;
+        for (int i = ms.length() - 1; i >= 0; i--) {
+            JSONObject m = ms.optJSONObject(i);
+            if (m == null) continue;
+            if ("user".equals(m.optString("role"))) {
+                if (!skippedQuestion) { skippedQuestion = true; continue; }
+                if (!mode.equals(m.optString("mode"))) return null;
+            } else if (skippedQuestion && !m.optBoolean("error") && !m.optString("ai").isEmpty()) {
+                return m.optString("ai");
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Which AIs answer this question, in order (the first answers; the next take over if it fails).
+     * Auto: the app judges how hard the question is and gives it to the one AI chosen for that level
+     * (and, if "all AIs on the hardest problems" is on, a hard problem goes to all of them together).
+     * All together: every AI solves it and the answers are compared.
+     */
+    private List<String> plan(JSONObject chat, int level) {
+        List<String> order = store.order();
+        String ai = store.get("ai");
+        if (order.size() < 2 || !("auto".equals(ai) || "all".equals(ai))) return order;
+        String mode = lastUser(chat).optString("mode", "ask");
+        if ("all".equals(ai)) {
+            if (!Router.teamable(mode)) return order;
+            List<String> o = new ArrayList<>();
+            o.add("team");
+            o.addAll(order);
+            return o;
+        }
+        List<String> o = new ArrayList<>(store.forLevel(level));
+        String keep = lessonAi(chat);
+        if (keep != null && store.has(keep)) { o.remove(keep); o.add(0, keep); }
+        else if (level == Router.HARD && "on".equals(store.get("teamhard")) && Router.teamable(mode)
+                && countImages(lastUser(chat)) <= 6) {
+            o.add(0, "team");
+        }
+        return o;
+    }
+
+    private static String levelName(int level) {
+        return level == Router.EASY ? "easy" : level == Router.HARD ? "hard" : "medium";
+    }
+
+    private void teamStatus(String chatId, List<String> ais, String[] texts, String[] errs, String judge) {
+        try {
+            JSONArray a = new JSONArray();
+            for (int i = 0; i < ais.size(); i++) {
+                a.put(new JSONObject().put("ai", ais.get(i))
+                        .put("state", texts[i] != null ? "ok" : errs[i] != null ? "fail" : "work"));
+            }
+            JSONObject j = new JSONObject().put("ais", a);
+            if (judge != null) j.put("judge", judge);
+            js("App.onTeam(" + q(chatId) + "," + q(j.toString()) + ")");
+        } catch (JSONException ignored) { }
+    }
+
+    private static final String SOLVER_NOTE = "\n\n[TEAM MODE: other AIs are solving the same question, and your "
+            + "solution will be compared with theirs. Work carefully, check your own working, and state the final "
+            + "answer clearly at the end.]";
+
+    /**
+     * Every AI with a key solves the question at the same time; then the main AI (or the next one that answered)
+     * checks all the solutions against each other and writes the one final answer the student sees.
+     */
+    private String[] team(String sys, JSONArray conv, Gemini.Call call, Gemini.Listener l, String chatId)
+            throws Exception {
+        final List<String> ais = store.keyed();
+        final int n = ais.size();
+        if (n < 2) throw new IOException("Only one AI key is saved.");
+        final String[] texts = new String[n], models = new String[n], errs = new String[n];
+        teamStatus(chatId, ais, texts, errs, null);
+        Thread[] ts = new Thread[n];
+        for (int i = 0; i < n; i++) {
+            final int k = i;
+            final Gemini.Call kc = call.kid();
+            ts[i] = new Thread(() -> {
+                try {
+                    String[] r = ask(ais.get(k), sys + SOLVER_NOTE, conv, kc, soFar -> { }, chatId);
+                    models[k] = r[1];
+                    texts[k] = r[0];
+                } catch (Exception e) {
+                    errs[k] = kc.cancelled ? "stopped" : friendly(ais.get(k), e);
+                }
+                teamStatus(chatId, ais, texts, errs, null);
+            }, "team-" + ais.get(k));
+            ts[i].start();
+        }
+        for (Thread t : ts) t.join();
+        if (call.cancelled) throw new Gemini.Cancelled();
+
+        JSONArray team = new JSONArray();
+        List<Integer> ok = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            JSONObject o = new JSONObject().put("ai", ais.get(i));
+            if (texts[i] != null) { o.put("model", models[i]).put("text", texts[i]); ok.add(i); }
+            else o.put("error", errs[i] == null ? "No answer." : errs[i]);
+            team.put(o);
+        }
+        if (ok.isEmpty()) {
+            StringBuilder why = new StringBuilder("None of the AIs could answer.");
+            for (int i = 0; i < n; i++) why.append("\n").append(aiName(ais.get(i))).append(": ").append(errs[i]);
+            throw new IOException(why.toString());
+        }
+        if (ok.size() == 1) {
+            int i = ok.get(0);
+            l.onText(texts[i]);
+            return new String[]{texts[i], models[i], ais.get(i), team.toString()};
+        }
+
+        // the check: the solutions go to the main AI (the first in the list that answered)
+        StringBuilder sb = new StringBuilder();
+        sb.append("[TEAM CHECK: ").append(ok.size()).append(" different AIs solved my last message independently. ")
+          .append("Their solutions are below. You are the final examiner. Re-solve the question yourself and check every ")
+          .append("solution step by step. Where they differ, find the mistake and decide what is correct. Then write ONE ")
+          .append("complete, correct answer for me, in exactly the format your instructions ask for (all the usual steps, ")
+          .append("code blocks with output, figures and any required blocks), as if you were answering me directly. Begin with ONE short line: ")
+          .append("\"✅ All ").append(ok.size()).append(" AIs agree: <final answer>\" if their final answers agree, or ")
+          .append("\"⚠️ The AIs disagreed: <who got what>. Correct: <answer>, because <one short reason>\". ")
+          .append("Do not mention this note otherwise.]\n");
+        for (int i : ok) {
+            sb.append("\n=== Solution by ").append(aiName(ais.get(i))).append(" ===\n").append(texts[i]).append("\n");
+        }
+        JSONArray judgeConv = new JSONArray(conv.toString());
+        JSONObject last = judgeConv.getJSONObject(judgeConv.length() - 1);
+        last.getJSONArray("parts").put(new JSONObject().put("text", sb.toString()));
+
+        Exception lastErr = null;
+        for (int i : ok) {
+            String judge = ais.get(i);
+            teamStatus(chatId, ais, texts, errs, judge);
+            try {
+                String[] r = ask(judge, sys, judgeConv, call, l, chatId);
+                return new String[]{r[0], r[1], judge, team.toString()};
+            } catch (Gemini.Cancelled e) {
+                throw e;
+            } catch (Exception e) {
+                lastErr = e;
+                if (call.cancelled) throw new Gemini.Cancelled();
+            }
+        }
+        // nobody could do the check: show the main AI's own solution
+        int i = ok.get(0);
+        l.onText(texts[i]);
+        return new String[]{texts[i] + "\n\n*(The answers could not be compared this time: "
+                + friendly(ais.get(i), lastErr) + ")*", models[i], ais.get(i), team.toString()};
+    }
+
+
+    /**
+     * Gets an answer for the last question in the chat.
+     * @param only "claude" / "gemini" to ask just that AI (second opinion), or null to follow the settings:
+     *             with several keys the main AI answers (or, for a hard problem in Auto mode, all of them
+     *             together) and the next one takes over if it fails.
+     */
+    private void answer(JSONObject chat, String only) {
+        final String id = chat.optString("id");
+        final Gemini.Call call = new Gemini.Call();
+        current = call;
+        final boolean auto = only == null && "auto".equals(store.get("ai")) && store.keyCount() >= 2;
+        final int level = levelOf(chat);   // every question gets the teaching agent for its level
+        final String qmode = lastUser(chat).optString("mode", "ask");
+        final boolean picked = !lastUser(chat).optString("hard").isEmpty();
+        final boolean strong = level == Router.HARD && "on".equals(store.get("strong"));
+        final boolean saver = "on".equals(store.get("saver"));
+        final boolean verify = "on".equals(store.get("verify"));
+        final int boost = saver ? lastUser(chat).optInt("boost") : 0;   // each Try again: one size stronger
+        final List<String> order = only != null ? java.util.Collections.singletonList(only)
+                : saver && auto ? Saver.order(store.keyed(), level, boost, qmode, lessonAi(chat))
+                : auto ? plan(chat, level) : plan(chat, Router.MEDIUM);
+        final boolean second = only != null;
+        js("App.onStart(" + q(id) + ")");
+        if (!order.isEmpty()) {
+            js("App.onRoute(" + q(id) + "," + q(levelName(level)) + "," + q(order.get(0)) + "," + q(Agents.name(level)) + ")");
+        }
+        work.execute(() -> {
+            final long[] lastPush = {0};
+            final String[] partial = {""};
+            JSONObject reply = new JSONObject();
+            StringBuilder notes = new StringBuilder();
+            try {
+                JSONObject forAi = chat;
+                if (second) {
+                    // the other AI sees the conversation up to the question, not the first AI's answer to it
+                    forAi = new JSONObject(chat.toString());
+                    JSONArray ms = forAi.getJSONArray("messages");
+                    while (ms.length() > 0 && "model".equals(ms.getJSONObject(ms.length() - 1).optString("role"))) {
+                        ms.remove(ms.length() - 1);
+                    }
+                }
+                JSONArray conv = contents(forAi);
+                String sys = Tutor.system(store.get("level"), store.get("lang")) + Saver.SPLIT + Agents.note(level, qmode)
+                        + adapt.note(store.get("lang"));
+                Gemini.Listener l = soFar -> {
+                    partial[0] = soFar;
+                    long now = System.currentTimeMillis();
+                    if (now - lastPush[0] > 90) {
+                        lastPush[0] = now;
+                        js("App.onDelta(" + q(id) + "," + q(soFar) + ")");
+                    }
+                };
+                for (int i = 0; i < order.size(); i++) {
+                    String ai = order.get(i);
+                    try {
+                        int size = Saver.size(level, boost + (second ? 1 : 0), picked, qmode);
+                        if (saver && !"team".equals(ai)) {
+                            store.tier.set("t" + size);
+                            store.cap.set(Saver.cap(qmode, level, lastUser(chat).optInt("marks")));
+                            store.effort.set(Saver.effort(size));
+                        } else if (strong) {
+                            store.tier.set("best");
+                        }
+                        store.spent.set(new double[1]);
+                        String[] r;
+                        double cost;
+                        String checked = "";
+                        try {
+                            r = ask(ai, sys, conv, call, l, id);
+                            Integer capNow = store.cap.get();
+                            if (saver && capNow != null && capNow < 16000 && r[0].contains("got cut off")) {
+                                store.cap.set(16000);          // too little room: once more, with full room
+                                r = ask(ai, sys, conv, call, l, id);
+                            }
+                            if (verify && !"team".equals(ai) && !second && Verify.worth(qmode, r[0])) {
+                                String[] dc = doubleCheck(ai, size, sys, conv, r, call, l, id, level, qmode,
+                                        lastUser(chat).optInt("marks"));
+                                if (dc != null) {
+                                    r = new String[]{dc[0], dc[1], dc[2], r[3]};
+                                    checked = dc[4];
+                                }
+                            }
+                        } finally {
+                            double[] sp = store.spent.get();
+                            cost = sp == null ? 0 : sp[0];
+                            store.tier.remove();
+                            store.cap.remove();
+                            store.effort.remove();
+                            store.spent.remove();
+                        }
+                        reply.put("role", "model").put("text", r[0]).put("model", r[1]).put("ai", r[2]);
+                        if (r[3] != null) reply.put("team", new JSONArray(r[3]));
+                        reply.put("level", levelName(level)).put("agent", Agents.name(level));
+                        if (cost > 0) reply.put("cost", Math.round(cost * 1e5) / 1e5);
+                        if (!checked.isEmpty()) reply.put("checked", checked);
+                        if ("paper".equals(qmode)) {
+                            reply.put("paper", true);
+                            String qt = lastUser(chat).optString("text");
+                            java.util.regex.Matcher pc = java.util.regex.Pattern
+                                    .compile("Paper code:\\s*([A-Z0-9-]{2,12})").matcher(qt);
+                            String sem = pc.find() ? pc.group(1)
+                                    : qt.contains("Semester III") ? "SEM-III" : qt.contains("Semester IV") ? "SEM-IV"
+                                    : qt.toLowerCase(java.util.Locale.ROOT).contains("full syllabus") ? "FULL" : "PRAC";
+                            JSONObject bk = store.newBooklet(sem);
+                            reply.put("booklet", bk);
+                            store.rememberBooklet(bk.optString("serial"), bk.optString("qb"), id);
+                        }
+                        if (picked) reply.put("picked", true);
+                        if (second) reply.put("second", true);
+                        reply.put("text", adapt.digest(reply.optString("text"), qmode));
+                        markScript(forAi, reply, notes);
+                        if (notes.length() > 0) reply.put("note", notes.toString());
+                        break;
+                    } catch (Gemini.Cancelled e) {
+                        throw e;
+                    } catch (Exception e) {
+                        String why = friendly(ai, e);
+                        boolean more = i < order.size() - 1;
+                        if (!more || !partial[0].isEmpty() || call.cancelled) {
+                            reply = new JSONObject().put("role", "model").put("error", true).put("ai", ai).put("text",
+                                    call.cancelled ? "Stopped." : (notes.length() > 0 ? notes + "\n" : "")
+                                            + aiName(ai) + ": " + why);
+                            break;
+                        }
+                        notes.append(aiName(ai)).append(" could not answer (").append(why).append("), so ")
+                             .append(aiName(order.get(i + 1))).append(" answered.");
+                        js("App.toast(" + q(aiName(ai) + " could not answer. Asking " + aiName(order.get(i + 1)) + "…") + ")");
+                    }
+                }
+            } catch (Gemini.Cancelled e) {
+                try {
+                    reply = new JSONObject();
+                    if (!partial[0].isEmpty()) reply.put("role", "model").put("text", partial[0] + "\n\n*(Stopped)*");
+                } catch (JSONException ignored) { }
+            } catch (Exception e) {
+                try {
+                    reply = new JSONObject().put("role", "model").put("error", true).put("text",
+                            call.cancelled ? "Stopped." : Gemini.friendly(e));
+                } catch (JSONException ignored) { }
+            }
+            try {
+                if (reply.length() > 0) {
+                    reply.put("time", System.currentTimeMillis());
+                    chat.getJSONArray("messages").put(reply);
+                }
+                chat.put("time", System.currentTimeMillis());
+            } catch (JSONException ignored) { }
+            chats.save(chat);
+            if (current == call) current = null;
+            js("App.onDone(" + q(id) + "," + q(chats.toScreen(chat)) + ")");
+        });
+    }
+
+    // ------------------------------------------------------------------ the bridge used by app.js
+
+    private final class Bridge {
+        @JavascriptInterface
+        public String usageInfo() { return store.usage(); }
+
+        @JavascriptInterface
+        public String adaptInfo() { return adapt.info(); }
+
+        @JavascriptInterface
+        public void adaptSet(String key, String val) { if (key != null && val != null) adapt.set(key, val); }
+
+        @JavascriptInterface
+        public void adaptReset() { adapt.reset(); }
+
+        @JavascriptInterface
+        public String init() {
+            try {
+                JSONObject st = new JSONObject();
+                for (String n : new String[]{"lang", "level", "theme", "size", "ai", "cmodel", "first", "omodel", "easy", "medium", "hard", "teamhard", "strong", "saver", "verify"}) st.put(n, store.get(n));
+                return new JSONObject().put("hasKey", store.ready()).put("hasGemini", store.hasKey())
+                        .put("hasClaude", !store.claudeKey().isEmpty()).put("hasOpenai", store.has("openai"))
+                        .put("settings", st).toString();
+            } catch (JSONException e) {
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface
+        public void setDark(boolean dark) {
+            main.post(() -> {
+                bars(dark);
+                web.setBackgroundColor(dark ? 0xFF11121A : 0xFFF4F5FB);
+            });
+        }
+
+        @JavascriptInterface
+        public void setSetting(String name, String value) { store.set(name, value); }
+
+        // ---------- key
+        @JavascriptInterface
+        public String getKeyInfo() {
+            try {
+                return new JSONObject().put("hasKey", store.hasKey()).put("masked", store.masked())
+                        .put("hasClaude", !store.claudeKey().isEmpty()).put("maskedClaude", store.maskedClaude())
+                        .put("hasOpenai", store.has("openai")).put("maskedOpenai", store.maskedOpenai())
+                        .put("ready", store.ready()).put("version", version()).toString();
+            } catch (JSONException e) {
+                return "{}";
+            }
+        }
+
+        /** which = "claude", "openai" or "gemini" */
+        @JavascriptInterface
+        public void saveKey(String which, String k) {
+            if ("claude".equals(which)) store.setClaudeKey(k);
+            else if ("openai".equals(which)) store.setOpenaiKey(k);
+            else store.setKey(k);
+            // Two or more keys: Auto (the AIs work together when a problem needs it). One key: that AI.
+            List<String> have = store.keyed();
+            String ai = store.get("ai");
+            if (have.size() >= 2) {
+                if (!"all".equals(ai)) store.set("ai", "auto");
+            } else if (have.size() == 1) {
+                store.set("ai", have.get(0));
+            }
+            if (!store.has(store.get("first")) && !have.isEmpty()) store.set("first", have.get(0));
+        }
+
+        @JavascriptInterface
+        public String pasteKey() {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip() || cm.getPrimaryClip().getItemCount() == 0) return "";
+            CharSequence t = cm.getPrimaryClip().getItemAt(0).coerceToText(MainActivity.this);
+            return t == null ? "" : Store.clean(t.toString());
+        }
+
+        @JavascriptInterface
+        public void testKey(String which, String k) {
+            final boolean claude = "claude".equals(which), openai = "openai".equals(which);
+            final String saved = claude ? store.claudeKey() : openai ? store.openaiKey() : store.key();
+            final String key = Store.clean(k).isEmpty() ? saved : Store.clean(k);
+            final String cb = "App.onKeyTest(" + q(claude ? "claude" : openai ? "openai" : "gemini") + ",";
+            if (key.isEmpty()) {
+                js(cb + "false," + q("Paste a key first.") + ")");
+                return;
+            }
+            work.execute(() -> {
+                try {
+                    String m = claude ? Claude.test(store, key) : openai ? OpenAI.test(store, key) : Gemini.test(store, key);
+                    js(cb + "true," + q("The key works ✓ (AI model: " + m + "). Now tap Save.") + ")");
+                } catch (Exception e) {
+                    js(cb + "false," + q(friendly(which, e)) + ")");
+                }
+            });
+        }
+
+        // ---------- asking
+        /** The hardness the student chose for the next question: easy | medium | hard, or "" to let the app decide. */
+        @JavascriptInterface
+        public void setNextLevel(String lv) { nextLevel = lv != null && lv.matches("easy|medium|hard") ? lv : ""; }
+
+        @JavascriptInterface
+        public boolean send(String chatId, String text, String mode, int marks) {
+            if (current != null) return false;
+            if (!store.ready()) {
+                toast(store.keyCount() == 0 ? "Add a Claude, ChatGPT or Gemini key in Settings first."
+                        : "Add your " + aiName(store.get("ai")) + " key in Settings, or pick another AI there.");
+                return false;
+            }
+            JSONObject chat = Chats.validId(chatId) ? chats.load(chatId) : null;
+            if (chat == null) chat = chats.create();
+            String id = chat.optString("id");
+            String t = text == null ? "" : text.trim();
+            if (t.length() > 8000) t = t.substring(0, 8000);
+            try {
+                JSONObject m = new JSONObject().put("role", "user").put("text", t).put("mode", validMode(mode))
+                        .put("marks", Math.max(0, Math.min(10, marks))).put("time", System.currentTimeMillis());
+                String lv = nextLevel;
+                nextLevel = "";
+                if (lv.matches("easy|medium|hard")) m.put("hard", lv);
+                adapt.observe(t, validMode(mode));
+                File p = pendingPhoto(), pt = pendingThumb();
+                String pdfLabel = pendingPdfLabel;
+                File pend = pendingPdfDir();
+                if (pdfLabel != null && new File(pend, "0.jpg").exists()) {
+                    String base = "p" + System.currentTimeMillis();
+                    File dir = chats.imageDir(id);
+                    JSONArray names = new JSONArray();
+                    for (int k = 0; k < Pdfs.MAX_PAGES_PER_QUESTION; k++) {
+                        File f = new File(pend, k + ".jpg");
+                        if (!f.exists()) break;
+                        String name = base + "_" + k + ".jpg";
+                        if (f.renameTo(new File(dir, name))) names.put(name);
+                    }
+                    File th = new File(pend, "t.jpg");
+                    if (names.length() > 0 && th.renameTo(new File(dir, base + "_0_t.jpg"))) {
+                        m.put("imgs", names).put("img", names.getString(0)).put("pdf", pdfLabel);
+                    }
+                } else if (p.exists() && pt.exists()) {
+                    String name = "p" + System.currentTimeMillis() + ".jpg";
+                    File dir = chats.imageDir(id);
+                    if (p.renameTo(new File(dir, name)) && pt.renameTo(new File(dir, name.replace(".jpg", "_t.jpg")))) {
+                        m.put("img", name);
+                    }
+                }
+                clearPending();
+                if (t.isEmpty() && m.optString("img").isEmpty()) return false;
+                chat.getJSONArray("messages").put(m);
+                if (chat.optString("title").isEmpty()) {
+                    chat.put("title", !t.isEmpty() ? Chats.title(t)
+                            : !m.optString("pdf").isEmpty() ? Chats.title(m.optString("pdf")) : "Photo question");
+                }
+                chat.put("time", System.currentTimeMillis());
+            } catch (JSONException e) {
+                return false;
+            }
+            chats.save(chat);
+            js("App.onChat(" + q(chats.toScreen(chat)) + ")");
+            answer(chat, null);
+            return true;
+        }
+
+        /** Ask again for the last question (after an error, or for a different answer). */
+        @JavascriptInterface
+        public void retry(String chatId) {
+            if (current != null) return;
+            JSONObject chat = chats.load(chatId);
+            if (chat == null) return;
+            JSONArray ms = chat.optJSONArray("messages");
+            if (ms == null) return;
+            while (ms.length() > 0 && "model".equals(ms.optJSONObject(ms.length() - 1).optString("role"))) {
+                ms.remove(ms.length() - 1);
+            }
+            if (ms.length() == 0) return;
+            if ("on".equals(store.get("saver"))) {
+                try {
+                    JSONObject lu = lastUser(chat);
+                    lu.put("boost", Math.min(3, lu.optInt("boost") + 1));
+                } catch (JSONException ignored) { }
+            }
+            chats.save(chat);
+            js("App.onChat(" + q(chats.toScreen(chat)) + ")");
+            answer(chat, null);
+        }
+
+        /** Ask the other AI the same last question; its answer is added below the first one. */
+        @JavascriptInterface
+        public void secondOpinion(String chatId, String ai) {
+            if (current != null) return;
+            if (!ai.matches("claude|openai|gemini")) return;
+            if (!store.has(ai)) {
+                toast("Add your " + aiName(ai) + " key in Settings first.");
+                return;
+            }
+            JSONObject chat = chats.load(chatId);
+            if (chat == null) return;
+            answer(chat, ai);
+        }
+
+        @JavascriptInterface
+        public void stop() {
+            Gemini.Call c = current;
+            if (c != null) c.cancel();
+        }
+
+        // ---------- chats
+        @JavascriptInterface
+        public String openChat(String id) {
+            JSONObject c = chats.load(id);
+            return c == null ? null : chats.toScreen(c);
+        }
+
+        @JavascriptInterface
+        public String listChats() { return chats.list(); }
+
+        @JavascriptInterface
+        public void deleteChat(String id) { chats.delete(id); }
+
+        @JavascriptInterface
+        public void deleteAll() { chats.deleteAll(); }
+
+        // ---------- photo, voice
+        @JavascriptInterface
+        public void attach(String source) {
+            main.post(() -> {
+                try {
+                    if ("camera".equals(source)) {
+                        Uri out = newCameraOutput();
+                        Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                        i.putExtra(MediaStore.EXTRA_OUTPUT, out);
+                        i.setClipData(ClipData.newRawUri("photo", out));
+                        i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        startActivityForResult(i, REQ_CAMERA);
+                    } else {
+                        Intent i;
+                        if (Build.VERSION.SDK_INT >= 33) {
+                            i = new Intent(MediaStore.ACTION_PICK_IMAGES);
+                        } else {
+                            i = new Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE);
+                        }
+                        startActivityForResult(i, REQ_GALLERY);
+                    }
+                } catch (ActivityNotFoundException e) {
+                    toast("camera".equals(source) ? "No camera app found." : "No gallery app found.");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void clearAttach() { clearPending(); }
+
+        @JavascriptInterface
+        public void openPdf(String chatId, int index, boolean share) {
+            JSONObject c = chats.load(chatId);
+            JSONArray ms = c == null ? null : c.optJSONArray("messages");
+            JSONObject m = ms == null ? null : ms.optJSONObject(index);
+            String name = m == null ? "" : m.optString("marked");
+            if (name.isEmpty() && m != null) name = m.optString("qpdf");
+            if (chats.image(chatId, name) == null) { toast("The marked script was not found."); return; }
+            Uri u = PhotoProvider.imageUri(chatId, name);
+            Intent i;
+            if (share) {
+                Intent send = new Intent(Intent.ACTION_SEND).setType("application/pdf")
+                        .putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                send.setClipData(ClipData.newRawUri("script", u));
+                i = Intent.createChooser(send, "Share marked script");
+            } else {
+                i = new Intent(Intent.ACTION_VIEW).setDataAndType(u, "application/pdf")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            }
+            final Intent go = i;
+            main.post(() -> {
+                try {
+                    startActivity(go);
+                } catch (ActivityNotFoundException e) {
+                    toast("No PDF viewer found. Install Google Drive or a PDF reader.");
+                }
+            });
+        }
+
+        /** One page picture of the question-paper booklet (JPEG, base64), page i of total. */
+        @JavascriptInterface
+        public boolean paperPage(int i, int total, String b64) {
+            try {
+                File dir = new File(getCacheDir(), "booklet");
+                //noinspection ResultOfMethodCallIgnored
+                dir.mkdirs();
+                if (i == 0) {
+                    File[] old = dir.listFiles();
+                    if (old != null) for (File f : old) {
+                        //noinspection ResultOfMethodCallIgnored
+                        f.delete();
+                    }
+                }
+                try (java.io.FileOutputStream o = new java.io.FileOutputStream(new File(dir, i + ".jpg"))) {
+                    o.write(Base64.decode(b64, Base64.DEFAULT));
+                }
+                return true;
+            } catch (IOException | RuntimeException e) {
+                return false;
+            }
+        }
+
+        /** All pages drawn: save the booklet PDF with the chat and show it. */
+        @JavascriptInterface
+        public void paperDone(String chatId, int index, int total) {
+            work.execute(() -> {
+                try {
+                    JSONObject chat = chats.load(chatId);
+                    JSONObject m = chat == null ? null : chat.getJSONArray("messages").optJSONObject(index);
+                    if (m == null) throw new IOException("The paper was not found.");
+                    File dir = new File(getCacheDir(), "booklet");
+                    String name = "q" + System.currentTimeMillis() + ".pdf";
+                    File out = new File(chats.imageDir(chatId), name);
+                    try (java.io.OutputStream os = new java.io.BufferedOutputStream(new java.io.FileOutputStream(out), 1 << 16)) {
+                        JpegPdf pdf = new JpegPdf(os, total);
+                        for (int i = 0; i < total; i++) {
+                            File f = new File(dir, i + ".jpg");
+                            android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+                            o.inJustDecodeBounds = true;
+                            android.graphics.BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+                            if (o.outWidth <= 0) throw new IOException("Page " + (i + 1) + " is missing.");
+                            pdf.addPage(Chats.readAll(f), o.outWidth, o.outHeight);
+                        }
+                        pdf.finish();
+                    }
+                    String oldPdf = m.optString("qpdf");
+                    if (!oldPdf.isEmpty()) {
+                        File old = chats.image(chatId, oldPdf);
+                        if (old != null) {
+                            //noinspection ResultOfMethodCallIgnored
+                            old.delete();
+                        }
+                    }
+                    m.put("qpdf", name);
+                    chats.save(chat);
+                    js("App.onPaperPdf(" + q(chatId) + "," + index + "," + q(chats.toScreen(chat)) + ")");
+                } catch (Exception e) {
+                    toast("Could not make the PDF: " + e.getMessage());
+                    js("App.onPaperPdf(" + q(chatId) + "," + index + ",'')");
+                }
+            });
+        }
+
+        /** "Save as PDF" for a question paper: Android's print screen, with the paper laid out for A4. */
+        @JavascriptInterface
+        public void printPaper(String title) {
+            main.post(() -> {
+                try {
+                    android.print.PrintManager pm = (android.print.PrintManager) getSystemService(PRINT_SERVICE);
+                    String name = (title == null || title.trim().isEmpty() ? "Question paper" : title.trim())
+                            .replaceAll("[\\\\/:*?\"<>|]", " ");
+                    pm.print(name, web.createPrintDocumentAdapter(name), new android.print.PrintAttributes.Builder()
+                            .setMediaSize(android.print.PrintAttributes.MediaSize.ISO_A4)
+                            .setMinMargins(android.print.PrintAttributes.Margins.NO_MARGINS).build());
+                } catch (RuntimeException e) {
+                    toast("Could not open the print screen: " + e.getMessage());
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void voice(String lang) {
+            main.post(() -> {
+                Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn".equals(lang) ? "bn-IN" : "en-IN");
+                i.putExtra(RecognizerIntent.EXTRA_PROMPT, "bn".equals(lang) ? "প্রশ্নটা বলো" : "Ask your computer question");
+                try {
+                    startActivityForResult(i, REQ_VOICE);
+                } catch (ActivityNotFoundException e) {
+                    js("App.onVoiceEnd()");
+                    toast("Voice typing is not available. Install or update the Google app.");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void viewPhoto(String chatId, int index) {
+            JSONObject c = chats.load(chatId);
+            if (c == null) return;
+            JSONObject m = c.optJSONArray("messages") == null ? null : c.optJSONArray("messages").optJSONObject(index);
+            String name = m == null ? "" : m.optString("img");
+            if (chats.image(chatId, name) == null) return;
+            Intent i = new Intent(Intent.ACTION_VIEW).setDataAndType(PhotoProvider.imageUri(chatId, name), "image/jpeg")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            main.post(() -> {
+                try {
+                    startActivity(i);
+                } catch (ActivityNotFoundException e) {
+                    toast("No photo viewer found.");
+                }
+            });
+        }
+
+        // ---------- PDF books
+        @JavascriptInterface
+        public void pickPdf() {
+            main.post(() -> {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+                        .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/pdf", "image/*"})
+                        .addCategory(Intent.CATEGORY_OPENABLE);
+                try {
+                    startActivityForResult(i, REQ_PDF);
+                } catch (ActivityNotFoundException e) {
+                    try {
+                        startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT).setType("application/pdf")
+                                .addCategory(Intent.CATEGORY_OPENABLE), REQ_PDF);
+                    } catch (ActivityNotFoundException e2) {
+                        toast("No file picker found.");
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void cancelImport() {
+            boolean[] c = importCancel;
+            if (c != null) c[0] = true;
+        }
+
+        /** Draws one page (1-based) for reading; the answer comes back in App.onPdfPage. */
+        @JavascriptInterface
+        public void pdfPage(String id, int page) {
+            final int seq = pageSeq.incrementAndGet();
+            pdfWork.execute(() -> {
+                if (seq != pageSeq.get()) return;   // the student already moved on to another page
+                Bitmap b = null;
+                try {
+                    b = pdfs.draw(id, page - 1, Pdfs.VIEW_SIDE);
+                    byte[] jpg = Pdfs.jpeg(b, 80);
+                    pdfs.setLast(id, page);
+                    js("App.onPdfPage(" + q(id) + "," + page + "," + q(dataUrl(jpg)) + ")");
+                } catch (Exception e) {
+                    js("App.onPdfPage(" + q(id) + "," + page + ",'')");
+                    toast(e.getMessage() == null ? "Could not show that page." : e.getMessage());
+                } catch (OutOfMemoryError e) {
+                    js("App.onPdfPage(" + q(id) + "," + page + ",'')");
+                    toast("That page is too big to show.");
+                } finally {
+                    if (b != null) b.recycle();
+                }
+            });
+        }
+
+        /** For a PDF longer than 30 pages: attach pages from..to (1-based) to the next question. */
+        @JavascriptInterface
+        public void attachPdf(String id, int from, int to) {
+            pdfWork.execute(() -> {
+                JSONObject meta = pdfs.get(id);
+                if (meta == null) { toast("Upload the PDF again."); js("App.onPdfDone()"); return; }
+                int total = meta.optInt("pages");
+                int a = Math.max(1, Math.min(from, to)), z = Math.min(total, Math.max(from, to));
+                if (a > total || z - a + 1 > Pdfs.MAX_PAGES_PER_QUESTION) {
+                    toast("Pick at most " + Pdfs.MAX_PAGES_PER_QUESTION + " pages, between 1 and " + total + ".");
+                    js("App.onPdfDone()");
+                    return;
+                }
+                attachPages(meta, a, z);
+            });
+        }
+
+        // ---------- SQL practice database (the ▶ Run button on SQL code blocks)
+        @JavascriptInterface
+        public String runSql(String sql) { return SqlBox.run(sql); }
+
+        @JavascriptInterface
+        public void sqlReset() { SqlBox.reset(); }
+
+        // ---------- sharing
+        @JavascriptInterface
+        public void copy(String text) {
+            main.post(() -> {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Computer AI", text));
+            });
+        }
+
+        @JavascriptInterface
+        public void share(String text) {
+            main.post(() -> {
+                Intent i = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
+                startActivity(Intent.createChooser(i, "Share answer"));
+            });
+        }
+
+        @JavascriptInterface
+        public void openUrl(String url) { main.post(() -> openLink(url)); }
+    }
+
+    // ------------------------------------------------------------------ results from camera / gallery / voice
+
+    // ------------------------------------------------------------------ camera
+
+    /**
+     * Where the camera app should save the photo. On Android 10+ this is a new, empty entry in the phone's photo
+     * store (Pictures/Computer AI): camera apps (Oppo / ColorOS included) save there reliably. The entry is deleted
+     * again once the photo has been read, so the photo stays private to this app. Older phones: our own file.
+     * Remembered in prefs because the phone may close this app while the camera is open.
+     */
+    private Uri newCameraOutput() {
+        Uri out = null;
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                android.content.ContentValues v = new android.content.ContentValues();
+                v.put(MediaStore.Images.Media.DISPLAY_NAME, "camera_" + System.currentTimeMillis() + ".jpg");
+                v.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+                v.put(MediaStore.Images.Media.RELATIVE_PATH, android.os.Environment.DIRECTORY_PICTURES + "/Computer AI");
+                out = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+            } catch (RuntimeException ignored) {
+                out = null;
+            }
+        }
+        if (out == null) {
+            //noinspection ResultOfMethodCallIgnored
+            PhotoProvider.captureFile(this).delete();
+            out = PhotoProvider.captureUri();
+        }
+        getSharedPreferences("camera", MODE_PRIVATE).edit().putString("out", out.toString()).commit();
+        return out;
+    }
+
+    private void dropCameraOutput(Uri out) {
+        if (out == null || !"media".equals(out.getAuthority())) return;
+        try {
+            getContentResolver().delete(out, null, null);
+        } catch (RuntimeException ignored) {
+            // already gone
+        }
+    }
+
+    /** The camera is back: find the photo wherever the camera app put it, then add it like a gallery photo. */
+    private void onCamera(int res, Intent data) {
+        android.content.SharedPreferences sp = getSharedPreferences("camera", MODE_PRIVATE);
+        String saved = sp.getString("out", null);
+        sp.edit().remove("out").apply();
+        final Uri out = saved == null ? null : Uri.parse(saved);
+        if (res != RESULT_OK) { dropCameraOutput(out); return; }
+        final List<Uri> places = new ArrayList<>();
+        if (out != null) places.add(out);
+        if (data != null && data.getData() != null && !data.getData().equals(out)) places.add(data.getData());
+        File f = PhotoProvider.captureFile(this);
+        Uri own = Uri.fromFile(f);
+        if (out == null || "media".equals(out.getAuthority())) {
+            if (f.exists()) places.add(own);
+        } else {
+            places.remove(out);
+            places.add(own);   // our own file: read it directly
+        }
+        toast("Reading the photo…");
+        new Thread(() -> {
+            try {
+                Uri u = Photos.firstReadable(getContentResolver(), places, getCacheDir());
+                loadPhoto(u);                               // queued on the photo thread…
+                photos.execute(() -> dropCameraOutput(out));   // …and the camera's copy deleted after it is read
+            } catch (Exception e) {
+                dropCameraOutput(out);
+                toast(e.getMessage() == null ? "Could not read the photo. Try again, or pick it from the gallery." : e.getMessage());
+            }
+        }, "camera").start();
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == REQ_VOICE) {
+            String said = "";
+            if (res == RESULT_OK && data != null) {
+                ArrayList<String> r = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+                if (r != null && !r.isEmpty()) said = r.get(0);
+            }
+            js("App.onVoice(" + q(said) + ")");
+            return;
+        }
+        if (req == REQ_CAMERA) { onCamera(res, data); return; }
+        if (res != RESULT_OK) return;
+        if (req == REQ_GALLERY && data != null && data.getData() != null) {
+            loadPhoto(data.getData());
+        } else if (req == REQ_PDF && data != null && data.getData() != null) {
+            Uri u = data.getData();
+            String type = null;
+            try {
+                type = getContentResolver().getType(u);
+            } catch (RuntimeException ignored) { }
+            if (type != null && type.startsWith("image/")) loadPhoto(u);   // a photo picked here works too
+            else importPdf(u);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        if (!pageReady) { super.onBackPressed(); return; }
+        web.evaluateJavascript("App.back()", v -> {
+            if (!"true".equals(v)) finish();
+        });
+    }
+
+    @Override
+    protected void onDestroy() {
+        Gemini.Call c = current;
+        if (c != null) c.cancel();
+        work.shutdownNow();
+        photos.shutdownNow();
+        boolean[] ic = importCancel;
+        if (ic != null) ic[0] = true;
+        pdfWork.execute(pdfs::close);
+        pdfWork.shutdown();
+        if (web != null) {
+            web.removeJavascriptInterface("PA");
+            web.destroy();
+            web = null;
+        }
+        super.onDestroy();
+    }
+}
